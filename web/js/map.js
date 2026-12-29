@@ -63,7 +63,7 @@ export function renderMap(stage, ctx) {
   const overlaySvg = d3.select(stage.querySelector('#mapoverlay'));
 
   const W = wrap.clientWidth || 1200, H = wrap.clientHeight || 700;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
 
@@ -585,7 +585,7 @@ export function renderMap(stage, ctx) {
       gCtx.lineWidth = 3;
       const serifStack = '"Noto Serif TC","Noto Serif SC","Songti SC","SimSun",serif';
       for (const lb of picked) {
-        gCtx.font = `${lb.major ? '700 ' : ''}${lb.fs.toFixed(1)}px ${serifStack}`;
+        gCtx.font = `${lb.major ? '700 ' : '500 '}${lb.fs.toFixed(1)}px ${serifStack}`;
         gCtx.strokeText(lb.text, lb.sx, lb.sy);
         gCtx.fillStyle = lb.color;
         gCtx.fillText(lb.text, lb.sx, lb.sy);

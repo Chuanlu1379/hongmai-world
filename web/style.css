@@ -11,7 +11,8 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;height:100%}
 body{
-  font-family:var(--serif); color:var(--ink); background:var(--paper);
+  font-family:var(--serif); font-weight:500; color:var(--ink); background:var(--paper);
+  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   background-image:
     radial-gradient(ellipse at 14% 8%, rgba(255,252,242,.82), transparent 55%),
     radial-gradient(ellipse at 86% 92%, rgba(210,185,134,.36), transparent 60%),

@@ -66,7 +66,7 @@ export function renderTimeline(stage, ctx) {
   const plotL = M.l + 32, plotR = W - M.r, plotW = plotR - plotL;
 
   const canvas = stage.querySelector('#tlcanvas');
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
   canvas.style.width = `${W}px`;
@@ -204,7 +204,7 @@ export function renderTimeline(stage, ctx) {
     g.setLineDash([2, 3]);
     g.strokeStyle = '#e2d3b6';
     g.lineWidth = 1;
-    g.font = `9.5px ${serif}`;
+    g.font = `500 9.5px ${serif}`;
     g.fillStyle = '#9a8870';
     g.textAlign = 'right';
     for (const v of [0.25, 0.5, 0.75, 1]) {
@@ -253,17 +253,17 @@ export function renderTimeline(stage, ctx) {
       roundRect(g, a, ey, w, eh, 2);
       g.fill();
       if (w > 24) {
-        g.font = `${isJin ? '9.5' : '10.5'}px ${serif}`;
+        g.font = `600 ${isJin ? '9.5' : '10.5'}px ${serif}`;
         g.fillStyle = isJin ? '#34507a' : (e.y1 < 1127 ? '#7a5514' : '#8a3320');
         g.fillText(zh(e.n), (a + b) / 2, ey + eh - 3.5);
       } else if (w > 12) {
-        g.font = `8.5px ${serif}`;
+        g.font = `600 8.5px ${serif}`;
         g.fillStyle = isJin ? '#34507a' : '#8a3320';
         g.fillText(zh(e.n.slice(0, 1)), (a + b) / 2, ey + eh - 3.5);
       }
     }
     g.textAlign = 'left';
-    g.font = `10px ${serif}`;
+    g.font = `600 10px ${serif}`;
     g.fillStyle = '#8a3320';
     g.fillText(zh('宋年號'), 16, eraSongY + 11.5);
     g.fillStyle = '#34507a';
@@ -271,7 +271,7 @@ export function renderTimeline(stage, ctx) {
 
     // ---------- 3. 主事件轨道（区间横条 + 精确年圆点 + 早期桶） ----------
     const laneTop = 162, laneH = 182;
-    g.font = `11.5px ${serif}`;
+    g.font = `500 11.5px ${serif}`;
     g.fillStyle = '#8a7963';
     g.fillText(zh('事件年代（實心圓＝直接紀年 · 空心環＝間接考訂 · 橫條＝區間／生卒成書約束）'), 16, laneTop - 8);
 
@@ -349,14 +349,14 @@ export function renderTimeline(stage, ctx) {
     }
     g.globalAlpha = 1;
 
-    g.font = `10px ${serif}`;
+    g.font = `500 10px ${serif}`;
     g.fillStyle = '#9a8870';
     g.fillText(zh(`${earlyCutoff}前`), 16, laneTop + 12);
     g.fillText(zh(`${earlyIdx}則`), 16, laneTop + 25);
 
     // ---------- 4. 记忆距离弧线（按颜色分组一次合批 stroke，900 条贝塞尔曲线仅需 <0.3ms！） ----------
     const arcTop = 370, arcBot = 436, arcMidY = (arcTop + arcBot) / 2;
-    g.font = `11.5px ${serif}`;
+    g.font = `500 11.5px ${serif}`;
     g.fillStyle = '#8a7963';
     g.fillText(zh('記憶距離（事件中點 → 編纂成書年）'), 16, arcTop - 8);
     g.strokeStyle = '#d9c9aa'; g.lineWidth = 1;
@@ -392,7 +392,7 @@ export function renderTimeline(stage, ctx) {
     // 成书年刻度与避让文字
     const placed = [];
     g.textAlign = 'right';
-    g.font = `10.5px ${serif}`;
+    g.font = `500 10.5px ${serif}`;
     for (const { yy, cs } of bookByYear) {
       if (yy < domY0 || yy > domY1) continue;
       const tx = mapX(yy);
@@ -423,7 +423,7 @@ export function renderTimeline(stage, ctx) {
     g.textAlign = 'left';
     g.strokeStyle = '#d9c9aa'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(plotL, histY); g.lineTo(plotR, histY); g.stroke();
-    g.font = `11px ${serif}`; g.fillStyle = '#9a8870';
+    g.font = `500 11px ${serif}`; g.fillStyle = '#9a8870';
     g.fillText(zh('時局'), 16, histY + 4);
 
     g.textAlign = 'center';
@@ -433,7 +433,7 @@ export function renderTimeline(stage, ctx) {
       g.strokeStyle = '#a8402a'; g.lineWidth = 1.8;
       g.beginPath(); g.moveTo(hx, histY - 4); g.lineTo(hx, histY + 4); g.stroke();
       if ([1127, 1141, 1161, 1174, 1195].includes(h.y) || span < 55) {
-        g.font = `10px ${serif}`; g.fillStyle = '#8a3320';
+        g.font = `500 10px ${serif}`; g.fillStyle = '#8a3320';
         g.fillText(zh(`${h.y} ${h.label.split(' · ')[0]}`), hx, histY - 7);
       }
       lifeHits.push({ cx: hx, cy: histY, hr: 7, tip: `<b>${h.y} 年</b><br>${esc(h.label)}` });
@@ -451,7 +451,7 @@ export function renderTimeline(stage, ctx) {
       g.restore();
     }
     g.textAlign = 'left';
-    g.font = `11.5px ${serif}`; g.fillStyle = '#2e6f6c';
+    g.font = `600 11.5px ${serif}`; g.fillStyle = '#2e6f6c';
     g.fillText(zh('洪邁行迹'), 16, lifeY + 4);
 
     const lifeItems = (DB.timeline.life || []).filter(l => l.y >= domY0 && l.y <= domY1);
@@ -463,7 +463,7 @@ export function renderTimeline(stage, ctx) {
       lifeHits.push({ cx: lx, cy: lifeY, hr: 8, tip: `<b>${l.y} 年</b>（洪邁 ${l.y - 1123} 歲）<br>${esc(l.label)}` });
       if (idx % 2 === 0 || span < 70) {
         const yOff = (idx % 4 === 0) ? 18 : -10;
-        g.font = `10px ${serif}`; g.fillStyle = '#245a57';
+        g.font = `500 10px ${serif}`; g.fillStyle = '#245a57';
         g.textAlign = l.y > domY1 - 8 ? 'right' : 'center';
         g.fillText(zh(`${l.y} ${l.label}`), lx, lifeY + yOff);
       }
@@ -480,7 +480,7 @@ export function renderTimeline(stage, ctx) {
     g.stroke();
 
     g.textAlign = 'center';
-    g.font = `11.5px ${serif}`; g.fillStyle = '#5b4a3a';
+    g.font = `500 11.5px ${serif}`; g.fillStyle = '#5b4a3a';
     for (let yy = Math.ceil(domY0 / stepGrid) * stepGrid; yy <= domY1; yy += stepGrid) {
       g.fillText(String(yy), mapX(yy), axisY + 20);
     }

@@ -360,11 +360,12 @@ function buildShareUrl(storyId, customBase = '') {
 
 async function drawStoryPosterCanvas(r, shareUrl) {
   const logoImg = await loadBrandLogo();
-  const W = 760, H = 1140;
+  const W = 760, H = 1140, SCALE = 2.5;
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = Math.round(W * SCALE);
+  canvas.height = Math.round(H * SCALE);
   const ctx = canvas.getContext('2d');
+  ctx.scale(SCALE, SCALE);
 
   const kaiFont = '"Kaiti TC","Kaiti SC","STKaiti","KaiTi","楷体","Noto Serif TC",serif';
   const serifFont = '"Noto Serif TC","Noto Serif SC","Songti SC","STSong","SimSun","宋体",serif';
@@ -409,7 +410,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
   ctx.fillText('洪邁與他的志異時代 ︱ 筆記故事籤', padX + 24, 75);
 
   const colStr = r.b === 'rz' ? `${r.c} · ${r.j}` : `夷堅志 · ${r.c}${r.ec && r.ec !== r.c ? '（初記歸' + r.ec + '）' : ''} · ${r.j}`;
-  ctx.font = `14px ${serifFont}`;
+  ctx.font = `500 14px ${serifFont}`;
   ctx.fillStyle = '#8b6f52';
   const cw = ctx.measureText(colStr).width;
   ctx.fillText(colStr, W - padX - cw, 75);
@@ -503,7 +504,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
     ctx.font = `700 14px ${serifFont}`;
     ctx.fillStyle = '#8b7358';
     ctx.fillText(k, padX + 18, ry);
-    ctx.font = `15.5px ${serifFont}`;
+    ctx.font = `500 15.5px ${serifFont}`;
     ctx.fillStyle = '#2d2118';
     const vLines = wrapLines(ctx, v, W - padX * 2 - 114, 1);
     ctx.fillText(vLines[0] || '', padX + 98, ry);
@@ -530,7 +531,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
   ctx.strokeStyle = '#c8b592'; ctx.lineWidth = 1.4;
   ctx.beginPath(); ctx.moveTo(axisL, axisY); ctx.lineTo(axisR, axisY); ctx.stroke();
   const tStep = (y1 - y0) > 160 ? 25 : 20;
-  ctx.font = `11px ${serifFont}`; ctx.fillStyle = '#927f67';
+  ctx.font = `500 11px ${serifFont}`; ctx.fillStyle = '#927f67';
   for (let yy = Math.ceil(y0 / tStep) * tStep; yy <= 1200; yy += tStep) {
     const xx = mapX(yy);
     ctx.beginPath(); ctx.moveTo(xx, axisY - 3); ctx.lineTo(xx, axisY + 4); ctx.stroke();
@@ -599,12 +600,12 @@ async function drawStoryPosterCanvas(r, shareUrl) {
   ctx.font = `700 13px ${serifFont}`;
   ctx.fillStyle = '#a63a24';
   ctx.fillText('【原文摘錄】', padX + 18, curY + 28);
-  ctx.font = `12.5px ${serifFont}`;
+  ctx.font = `500 12.5px ${serifFont}`;
   ctx.fillStyle = '#927f67';
   ctx.fillText(`全篇共 ${r.n} 字`, W - padX - 18 - ctx.measureText(`全篇共 ${r.n} 字`).width, curY + 28);
 
   const excerpt = pickExcerpt(r);
-  ctx.font = `19.5px ${serifFont}`;
+  ctx.font = `500 19.5px ${serifFont}`;
   ctx.fillStyle = '#241c15';
   const lineH = 34;
   const maxOrigLines = Math.max(3, Math.floor((origBoxH - 62) / lineH));
@@ -642,7 +643,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
   ctx.font = `700 20px ${kaiFont}`;
   ctx.fillStyle = '#2b1e15';
   ctx.fillText('洪邁與他的志異時代', padX, footerY + 42);
-  ctx.font = `14px ${serifFont}`;
+  ctx.font = `500 14px ${serifFont}`;
   ctx.fillStyle = '#6c5844';
   ctx.fillText('掃碼在宋代歷史輿圖與三層年表中定位本篇，', padX, footerY + 70);
   ctx.fillText('查閱全文證據高亮、傳聞網絡與人物 CBDB 仕履。', padX, footerY + 94);
@@ -673,7 +674,7 @@ export async function openStoryPosterModal(storyId) {
       </div>
       <div style="display:flex;flex-direction:column;gap:12px">
         <div style="font-size:13.5px;color:var(--ink-2);line-height:1.8">
-          已為《<b>${esc(r.t)}</b>》（${esc(r.c)} · ${esc(r.j)}）排版生成高清豎版分享圖（760×1140 PNG），內嵌個人朱砂花押鈐印、三層年代與歷史空間考據、記憶距離生命線、原文摘錄及直達二維碼。
+          已為《<b>${esc(r.t)}</b>》（${esc(r.c)} · ${esc(r.j)}）排版生成超清豎版分享圖（1900×2850 PNG），內嵌個人朱砂花押鈐印、三層年代與歷史空間考據、記憶距離生命線、原文摘錄及直達二維碼。
         </div>
         ${(isLocal && !defaultBase) ? `
         <div class="fb-summary">
