@@ -3,7 +3,7 @@ import {
   DB, state, filteredStories, collectColor, groupOf, COLOR, GROUP_LABEL, MOTIF_COLORS, openStory,
   showTip, moveTip, hideTip, esc, timeText, miniStoryHTML, bindStoryLinks, tourById, ensureNorthSongGeo,
   syncUrlState, zh,
-} from './core.js';
+} from './core.js?v=3.1';
 
 const BBOX = { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[95.5, 17.2], [95.5, 43.2], [127.5, 43.2], [127.5, 17.2], [95.5, 17.2]]] } };
 const THRESH = 2.35;
@@ -634,13 +634,14 @@ export function renderMap(stage, ctx) {
   const d3Canvas = d3.select(canvas);
   d3Canvas.call(zoom).on('dblclick.zoom', null);
 
+  let lastMapCursor = '';
   canvas.addEventListener('mousemove', (ev) => {
     if (ev.buttons !== 0) return;
-    const rect = canvas.getBoundingClientRect();
-    const hit = hitTestAt(ev.clientX - rect.left, ev.clientY - rect.top);
+    const hit = hitTestAt(ev.offsetX, ev.offsetY);
     if (hit !== hoveredItem) {
       hoveredItem = hit;
-      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      const wantCur = hit ? 'pointer' : 'grab';
+      if (wantCur !== lastMapCursor) { lastMapCursor = wantCur; canvas.style.cursor = wantCur; }
       schedulePaint();
     }
     if (hit && hit.tip) {

@@ -1,16 +1,16 @@
 // app.js — 快速分片启动、全状态深层链接同步、手机端折叠筛选条与后台静默预热
 import {
-  DB, publicSiteBase, state, defaultFilters, esc, openStory, closeDrawer, closeModal, hideTip,
-  tourById, GROUPS, fetchStaticJSON, ensurePersons, ensureAllTexts,
+  DB, publicSiteBase, state, defaultFilters, esc, openStory, closeDrawer, closeModal, hideTip, resetTipCache,
+  tourById, GROUPS, fetchStaticJSON, ensurePersons, ensureGroupText, ensureAllTexts,
   setUrlSyncHandler, syncUrlState, updateDocTitle, refreshDocTitle,
-} from './core.js';
-import { initZhConv, installDomZhObserver, getLang, setLang, onLangChange } from './zhconv.js';
-import { renderMap } from './map.js';
-import { renderTimeline } from './timeline.js';
-import { renderWriting } from './writing.js';
+} from './core.js?v=3.1';
+import { initZhConv, installDomZhObserver, getLang, setLang, onLangChange } from './zhconv.js?v=3.1';
+import { renderMap } from './map.js?v=3.1';
+import { renderTimeline } from './timeline.js?v=3.1';
+import { renderWriting } from './writing.js?v=3.1';
 import {
   renderStories, renderTellers, renderRetellings, renderTours, renderAbout, renderPersons, renderPerson,
-} from './views.js';
+} from './views.js?v=3.1';
 
 const VIEWS = {
   tours: renderTours,
@@ -389,6 +389,8 @@ async function boot() {
     }
     installDomZhObserver(document.getElementById('app'));
     onLangChange(() => {
+      resetTipCache();
+      hideTip();
       syncLangBtns();
       refreshDocTitle();
       if (currentView && currentView.onLangChange) currentView.onLangChange();
@@ -415,13 +417,18 @@ async function boot() {
     });
     route();
 
-    // 首屏渲染完成后静默预热人物库与各编正文，兼顾首屏极速与后续交互零延迟
-    setTimeout(() => {
-      ensurePersons().then(() => {
-        if (currentName === 'tours' && currentView && currentView.update) currentView.update();
-      });
-      ensureAllTexts();
-    }, 280);
+    // 首屏渲染完成后按空闲帧分片渐进预热（requestIdleCallback 逐片加载，绝不抢占滚轮缩放主线程）
+    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 120));
+    const warmQueue = [
+      () => ensurePersons().then(() => { if (currentName === 'tours' && currentView && currentView.update) currentView.update(); }),
+      ...((DB.meta && DB.meta.textChunks) || ['A', 'B', 'C', 'D', 'ZHI', 'SAN', 'BU', 'JI', 'RZ']).map(g => () => ensureGroupText(g)),
+    ];
+    const stepWarm = () => {
+      if (!warmQueue.length) return;
+      const job = warmQueue.shift();
+      Promise.resolve(job()).finally(() => setTimeout(() => idle(stepWarm, { timeout: 1200 }), 80));
+    };
+    setTimeout(() => idle(stepWarm, { timeout: 1200 }), 450);
   } catch (e) {
     console.error(e);
     const l = document.getElementById('loading');

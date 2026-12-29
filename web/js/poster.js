@@ -2,7 +2,7 @@
 import {
   DB, SITE_CONFIG, publicSiteBase, collectColor, MOTIF_COLORS, bookYearOf, timeText, timeTierLabel,
   esc, showModal, ensureStoryText, zh,
-} from './core.js';
+} from './core.js?v=3.1';
 
 // ================================================================ 1. 纯前端 ISO/IEC 18004 QR Code 编码器（Byte 模式，ECC Level L，支持 V1–V6 达 134 字节）
 const QR_VERSIONS_L = [

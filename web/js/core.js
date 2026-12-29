@@ -1,11 +1,11 @@
 // core.js — 全局状态、站点分享配置、按需分片加载、简繁异体折叠检索、8大类型配色、三层年代生命线与故事抽屉（无校勘记、无底本版本字样）
-import { openStoryPosterModal } from './poster.js';
-import { openFeedbackModal } from './feedback.js';
-import { zh } from './zhconv.js';
+import { openStoryPosterModal } from './poster.js?v=3.1';
+import { openFeedbackModal } from './feedback.js?v=3.1';
+import { zh } from './zhconv.js?v=3.1';
 
 export { zh };
 
-export const BUILD_VER = '2.8';
+export const BUILD_VER = '3.1';
 
 // 公开部署配置：已绑定 GitHub 仓库与 Cloudflare Pages 正式网址
 export const SITE_CONFIG = {
@@ -411,21 +411,56 @@ export function highlightText(text, r) {
   return out;
 }
 
-// ------------------------------------------------------------ tooltip & modal
-export function showTip(html, ev) {
+// ------------------------------------------------------------ tooltip & modal（1000Hz 指针事件全异步 rAF 合批：mousemove 内零 DOM 读写、零强制同步回流、零 MutationObserver）
+let _lastTipHtml = '';
+let _pendingTipHtml = null;
+let _tipVisible = false;
+let _tipX = 0, _tipY = 0;
+let _tipW = 220, _tipH = 64;
+let _tipRaf = 0;
+
+function flushTipFrame() {
+  _tipRaf = 0;
   const t = document.getElementById('tooltip');
-  t.innerHTML = html; t.classList.remove('hidden');
-  moveTip(ev);
+  if (!t) return;
+  if (!_tipVisible) {
+    if (!t.classList.contains('hidden')) t.classList.add('hidden');
+    return;
+  }
+  if (t.classList.contains('hidden')) t.classList.remove('hidden');
+  if (_pendingTipHtml !== null && _pendingTipHtml !== _lastTipHtml) {
+    _lastTipHtml = _pendingTipHtml;
+    t.innerHTML = zh(_pendingTipHtml);
+    _tipW = t.offsetWidth || 220;
+    _tipH = t.offsetHeight || 64;
+  }
+  _pendingTipHtml = null;
+  const pad = 14;
+  let x = _tipX + pad, y = _tipY + pad;
+  if (x + _tipW > window.innerWidth - 8) x = _tipX - _tipW - pad;
+  if (y + _tipH > window.innerHeight - 8) y = _tipY - _tipH - pad;
+  t.style.transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+}
+
+export function resetTipCache() { _lastTipHtml = ''; _pendingTipHtml = null; }
+export function showTip(html, ev) {
+  _tipVisible = true;
+  _pendingTipHtml = html;
+  _tipX = ev.clientX;
+  _tipY = ev.clientY;
+  if (!_tipRaf) _tipRaf = requestAnimationFrame(flushTipFrame);
 }
 export function moveTip(ev) {
-  const t = document.getElementById('tooltip');
-  const pad = 14; const w = t.offsetWidth, h = t.offsetHeight;
-  let x = ev.clientX + pad, y = ev.clientY + pad;
-  if (x + w > window.innerWidth - 8) x = ev.clientX - w - pad;
-  if (y + h > window.innerHeight - 8) y = ev.clientY - h - pad;
-  t.style.left = x + 'px'; t.style.top = y + 'px';
+  _tipX = ev.clientX;
+  _tipY = ev.clientY;
+  if (_tipVisible && !_tipRaf) _tipRaf = requestAnimationFrame(flushTipFrame);
 }
-export function hideTip() { document.getElementById('tooltip').classList.add('hidden'); }
+export function hideTip() {
+  if (!_tipVisible) return;
+  _tipVisible = false;
+  _pendingTipHtml = null;
+  if (!_tipRaf) _tipRaf = requestAnimationFrame(flushTipFrame);
+}
 
 export function showModal(html) {
   const m = document.getElementById('modal');

@@ -4,8 +4,8 @@ import {
   showTip, hideTip, esc, miniStoryHTML, bindStoryLinks,
   showModal, openCompare, similarity, tourMatch,
   foldStr, ensurePersons, ensureAllTexts, openRzNoteModal, updateDocTitle,
-} from './core.js';
-import { openFeedbackModal } from './feedback.js';
+} from './core.js?v=3.1';
+import { openFeedbackModal } from './feedback.js?v=3.1';
 
 let page = 1;
 const PAGE_SIZE = 40;

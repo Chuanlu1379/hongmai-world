@@ -1,7 +1,7 @@
 // writing.js — “洪邁與寫作”主叙事视图：宦游行迹 × 各编成书加速度 × 自序与佚序原典 × 《夷坚》《容斋》一体两面互文
 import {
   DB, state, esc, collectColor, miniStoryHTML, bindStoryLinks, openRzNoteModal,
-} from './core.js';
+} from './core.js?v=3.1';
 
 export function renderWriting(stage) {
   const W = DB.writing || { stages: [], profiles: [], prefaces: [], lostPrefaces: [], intertextHighlights: [] };

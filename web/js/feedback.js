@@ -1,7 +1,7 @@
 // feedback.js — 站内免登录直投留言与考据指正模块：读者无需 GitHub 账号，直接在网页提交，通过 Cloudflare Pages Function 自动写入站长 GitHub Issues
 import {
   DB, publicSiteBase, esc, timeText, timeTierLabel, showModal, closeModal,
-} from './core.js';
+} from './core.js?v=3.1';
 
 const STORY_CATEGORIES = [
   '年代考訂／上下限區間收窄',
