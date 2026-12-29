@@ -5,7 +5,7 @@ import { zh } from './zhconv.js';
 
 export { zh };
 
-export const BUILD_VER = '2.4';
+export const BUILD_VER = '2.5';
 
 // 公开部署配置：已绑定 GitHub 仓库与 Cloudflare Pages 正式网址
 export const SITE_CONFIG = {

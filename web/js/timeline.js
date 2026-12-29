@@ -61,7 +61,7 @@ export function renderTimeline(stage, ctx) {
 
   const scroll = stage.querySelector('#tlscroll');
   const W = Math.max(880, (scroll.clientWidth || 1200) - 48);
-  const H = 788;
+  const H = 716;
   const M = { l: 74, r: 26 };
   const plotL = M.l + 32, plotR = W - M.r, plotW = plotR - plotL;
 
@@ -192,7 +192,7 @@ export function renderTimeline(stage, ctx) {
     g.stroke();
 
     // ---------- 1. 双层直方图（O(span) 直接查预聚合数组，耗时 <0.05ms） ----------
-    const histTop = 36, histH = 72;
+    const histTop = 34, histH = 64;
     const yEndInt = Math.floor(domY1);
     let maxC = 1;
     for (let yy = Math.max(YEAR_OFFSET, earlyCutoff); yy <= Math.min(YEAR_OFFSET + YEAR_LEN - 1, yEndInt); yy++) {
@@ -238,8 +238,8 @@ export function renderTimeline(stage, ctx) {
       });
     }
 
-    // ---------- 2. 年号带 ----------
-    const eraY = 120;
+    // ---------- 2. 宋／金双轨并行年号带（彻底消除同年代宋金年号重叠） ----------
+    const eraSongY = 108, eraJinY = 125;
     g.textAlign = 'center';
     for (const e of DB.timeline.eras) {
       if (e.y2 < domY0 || e.y1 > domY1) continue;
@@ -247,26 +247,30 @@ export function renderTimeline(stage, ctx) {
       const w = b - a - 1;
       if (w <= 0.5) continue;
       const isJin = e.p === '金';
+      const ey = isJin ? eraJinY : eraSongY;
+      const eh = isJin ? 13 : 15;
       g.fillStyle = isJin ? 'rgba(63, 90, 130, 0.13)' : (e.y1 < 1127 ? 'rgba(184, 134, 47, 0.17)' : 'rgba(168, 64, 42, 0.17)');
-      roundRect(g, a, eraY, w, 16, 2);
+      roundRect(g, a, ey, w, eh, 2);
       g.fill();
       if (w > 24) {
-        g.font = `10.5px ${serif}`;
+        g.font = `${isJin ? '9.5' : '10.5'}px ${serif}`;
         g.fillStyle = isJin ? '#34507a' : (e.y1 < 1127 ? '#7a5514' : '#8a3320');
-        g.fillText(zh(e.n), (a + b) / 2, eraY + 12);
+        g.fillText(zh(e.n), (a + b) / 2, ey + eh - 3.5);
       } else if (w > 12) {
         g.font = `8.5px ${serif}`;
-        g.fillStyle = '#8a3320';
-        g.fillText(zh(e.n.slice(0, 1)), (a + b) / 2, eraY + 11.5);
+        g.fillStyle = isJin ? '#34507a' : '#8a3320';
+        g.fillText(zh(e.n.slice(0, 1)), (a + b) / 2, ey + eh - 3.5);
       }
     }
     g.textAlign = 'left';
-    g.font = `10.5px ${serif}`;
-    g.fillStyle = '#9a8870';
-    g.fillText(zh('年號'), 16, eraY + 12);
+    g.font = `10px ${serif}`;
+    g.fillStyle = '#8a3320';
+    g.fillText(zh('宋年號'), 16, eraSongY + 11.5);
+    g.fillStyle = '#34507a';
+    g.fillText(zh('金年號'), 16, eraJinY + 10);
 
     // ---------- 3. 主事件轨道（区间横条 + 精确年圆点 + 早期桶） ----------
-    const laneTop = 168, laneH = 196;
+    const laneTop = 162, laneH = 182;
     g.font = `11.5px ${serif}`;
     g.fillStyle = '#8a7963';
     g.fillText(zh('事件年代（實心圓＝直接紀年 · 空心環＝間接考訂 · 橫條＝區間／生卒成書約束）'), 16, laneTop - 8);
@@ -351,7 +355,7 @@ export function renderTimeline(stage, ctx) {
     g.fillText(zh(`${earlyIdx}則`), 16, laneTop + 25);
 
     // ---------- 4. 记忆距离弧线（按颜色分组一次合批 stroke，900 条贝塞尔曲线仅需 <0.3ms！） ----------
-    const arcTop = 396, arcBot = 470, arcMidY = (arcTop + arcBot) / 2;
+    const arcTop = 370, arcBot = 436, arcMidY = (arcTop + arcBot) / 2;
     g.font = `11.5px ${serif}`;
     g.fillStyle = '#8a7963';
     g.fillText(zh('記憶距離（事件中點 → 編纂成書年）'), 16, arcTop - 8);
@@ -415,7 +419,7 @@ export function renderTimeline(stage, ctx) {
     }
 
     // ---------- 5. 时局与洪迈行迹 ----------
-    const histY = 604, lifeY = 686;
+    const histY = 556, lifeY = 626;
     g.textAlign = 'left';
     g.strokeStyle = '#d9c9aa'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(plotL, histY); g.lineTo(plotR, histY); g.stroke();
@@ -466,7 +470,7 @@ export function renderTimeline(stage, ctx) {
     });
 
     // ---------- 6. 底部主年代坐标轴与播放游标 ----------
-    const axisY = 744;
+    const axisY = 674;
     g.strokeStyle = '#8a7963'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(plotL, axisY); g.lineTo(plotR, axisY);
     for (let yy = Math.ceil(domY0 / stepGrid) * stepGrid; yy <= domY1; yy += stepGrid) {
