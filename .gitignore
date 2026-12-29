@@ -1,0 +1,16 @@
+# Python 与系统临时文件
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+
+# 仅忽略根目录下的中间缓存与原始管线目录（注意前导斜杠 /，确保 web/data/ 正式静态数据 100% 纳入仓库！）
+/work/
+/raw/
+/data/
+/pipeline/
+/audit/
+/方案.md
+/部署上线指南.md
