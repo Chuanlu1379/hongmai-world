@@ -1,6 +1,6 @@
 // poster.js — 宋刻书卷风竖版「故事签」高清 PNG 海报生成（含纯前端零依赖 ISO/IEC 18004 二维码编码器与个人朱砂花押钤印）
 import {
-  DB, SITE_CONFIG, collectColor, MOTIF_COLORS, bookYearOf, timeText, timeTierLabel,
+  DB, SITE_CONFIG, publicSiteBase, collectColor, MOTIF_COLORS, bookYearOf, timeText, timeTierLabel,
   esc, showModal, ensureStoryText,
 } from './core.js';
 
@@ -352,7 +352,7 @@ function pickExcerpt(r) {
 }
 
 function buildShareUrl(storyId, customBase = '') {
-  const base = (customBase || SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`).replace(/\/+$/, '');
+  const base = publicSiteBase(customBase);
   const sep = base.endsWith('.html') ? '' : '/';
   return `${base}${sep}#/story/${storyId}`;
 }

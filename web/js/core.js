@@ -2,13 +2,20 @@
 import { openStoryPosterModal } from './poster.js';
 import { openFeedbackModal } from './feedback.js';
 
-export const BUILD_VER = '2.1';
+export const BUILD_VER = '2.2';
 
-// 公开部署配置：上线 GitHub + Cloudflare Pages 后可在此填入仓库名与公开域名
+// 公开部署配置：已绑定 GitHub 仓库与 Cloudflare Pages 正式网址
 export const SITE_CONFIG = {
-  githubRepo: 'Chuanlu1379/hongmai-world', // 填入后「指正／补充考据」可一键预填并跳转 GitHub Issue
-  publicBaseUrl: '',                       // 例如 'https://hongmai-world.pages.dev'（留空则自动取当前浏览器访问域名）
+  githubRepo: 'Chuanlu1379/hongmai-world',
+  publicBaseUrl: 'https://hongmai-world.pages.dev',
 };
+
+export function publicSiteBase(customBase = '') {
+  if (customBase) return customBase.replace(/\/+$/, '');
+  const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.protocol === 'file:';
+  const raw = isLocal ? (SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`) : `${location.origin}${location.pathname}`;
+  return raw.replace(/\/+$/, '');
+}
 
 let _urlSyncFn = null;
 export function setUrlSyncHandler(fn) { _urlSyncFn = fn; }
@@ -698,7 +705,7 @@ function wireDrawer(d, r) {
   act('compare', () => openCompare(r.cl));
   act('feedback', () => openFeedbackModal({ kind: 'story', record: r }));
   act('copylink', () => {
-    const base = (SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`).replace(/\/+$/, '');
+    const base = publicSiteBase();
     const sep = base.endsWith('.html') ? '' : '/';
     const url = `${base}${sep}#/story/${r.id}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {

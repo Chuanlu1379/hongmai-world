@@ -1,6 +1,6 @@
 // feedback.js — 无后端「学术指正／补充考据」模块：自动带入当前故事或人物字段，支持一键复制结构化 Markdown 勘误单或跳转 GitHub Issue
 import {
-  DB, SITE_CONFIG, esc, timeText, timeTierLabel, showModal, closeModal,
+  DB, SITE_CONFIG, publicSiteBase, esc, timeText, timeTierLabel, showModal, closeModal,
 } from './core.js';
 
 const STORY_CATEGORIES = [
@@ -33,7 +33,7 @@ export function openFeedbackModal(opts = {}) {
     const pl = (rec.pl != null && rec.pl >= 0) ? DB.placeById[rec.pl] : null;
     recordId = rec.id;
     targetLabel = `${rec.c} · ${rec.j} · 《${rec.t}》（${rec.id}）`;
-    pageUrl = `${(SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`).replace(/\/+$/, '')}/#/story/${rec.id}`;
+    pageUrl = `${publicSiteBase()}/#/story/${rec.id}`;
     currentSummaryLines = [
       `篇目編號：${rec.id}（${rec.c}${rec.ec && rec.ec !== rec.c ? '，初記歸於 ' + rec.ec : ''} · ${rec.j} · 《${rec.t}》）`,
       `當前年代：[${timeTierLabel(rec)}] ${timeText(rec, true)}`,
@@ -43,7 +43,7 @@ export function openFeedbackModal(opts = {}) {
   } else if (kind === 'person' && rec) {
     recordId = rec.id;
     targetLabel = `人物實體：${rec.name}（${rec.id}）`;
-    pageUrl = `${(SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`).replace(/\/+$/, '')}/#/person/${rec.id}`;
+    pageUrl = `${publicSiteBase()}/#/person/${rec.id}`;
     const c = rec.cbdb;
     currentSummaryLines = [
       `人物編號：${rec.id} · 正名：${rec.name}${rec.type ? '（' + rec.type + '）' : ''}`,

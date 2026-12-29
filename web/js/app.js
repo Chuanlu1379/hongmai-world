@@ -1,6 +1,6 @@
 // app.js — 快速分片启动、全状态深层链接同步、手机端折叠筛选条与后台静默预热
 import {
-  DB, SITE_CONFIG, state, defaultFilters, esc, openStory, closeDrawer, closeModal, hideTip,
+  DB, publicSiteBase, state, defaultFilters, esc, openStory, closeDrawer, closeModal, hideTip,
   tourById, GROUPS, fetchStaticJSON, ensurePersons, ensureAllTexts,
   setUrlSyncHandler, syncUrlState, updateDocTitle,
 } from './core.js';
@@ -317,7 +317,7 @@ function renderFilterBar() {
   const shareBtn = fbarEl.querySelector('#fshare');
   shareBtn.onclick = async () => {
     syncUrlState();
-    const base = (SITE_CONFIG.publicBaseUrl || `${location.origin}${location.pathname}`).replace(/\/+$/, '');
+    const base = publicSiteBase();
     const sep = base.endsWith('.html') ? '' : '/';
     const fullUrl = `${base}${sep}${buildCurrentHash()}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
