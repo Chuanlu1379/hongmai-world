@@ -1,8 +1,11 @@
 // core.js — 全局状态、站点分享配置、按需分片加载、简繁异体折叠检索、8大类型配色、三层年代生命线与故事抽屉（无校勘记、无底本版本字样）
 import { openStoryPosterModal } from './poster.js';
 import { openFeedbackModal } from './feedback.js';
+import { zh } from './zhconv.js';
 
-export const BUILD_VER = '2.2';
+export { zh };
+
+export const BUILD_VER = '2.3';
 
 // 公开部署配置：已绑定 GitHub 仓库与 Cloudflare Pages 正式网址
 export const SITE_CONFIG = {
@@ -21,9 +24,14 @@ let _urlSyncFn = null;
 export function setUrlSyncHandler(fn) { _urlSyncFn = fn; }
 export function syncUrlState() { if (_urlSyncFn) _urlSyncFn(); }
 
-const DEFAULT_DOC_TITLE = '洪邁與他的故事世界';
+const DEFAULT_DOC_TITLE = '洪邁與他的志異時代';
+let _lastTitleSub = '';
 export function updateDocTitle(sub) {
-  document.title = sub ? `${sub} — 洪邁與他的故事世界` : DEFAULT_DOC_TITLE;
+  _lastTitleSub = sub || '';
+  document.title = zh(_lastTitleSub ? `${_lastTitleSub} — 洪邁與他的志異時代` : DEFAULT_DOC_TITLE);
+}
+export function refreshDocTitle() {
+  document.title = zh(_lastTitleSub ? `${_lastTitleSub} — 洪邁與他的志異時代` : DEFAULT_DOC_TITLE);
 }
 
 export const DB = {

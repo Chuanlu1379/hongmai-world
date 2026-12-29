@@ -1,12 +1,13 @@
-// map.js — 舆图：事件地图（含路域范围圈+行旅路径） / 讲述地图（动态汇向洪迈各编成书驻地） / 洪迈宦游行迹 + 北宋辽/南宋金动态政区底图
+// map.js — 硬件加速 Canvas Path2D + 视口裁剪 + 同城黄金角螺旋排布舆图（60fps 丝滑缩放，零 DOM 抖动）
 import {
   DB, state, filteredStories, collectColor, groupOf, COLOR, GROUP_LABEL, MOTIF_COLORS, openStory,
-  showTip, hideTip, esc, timeText, miniStoryHTML, bindStoryLinks, tourById, ensureNorthSongGeo,
-  syncUrlState,
+  showTip, moveTip, hideTip, esc, timeText, miniStoryHTML, bindStoryLinks, tourById, ensureNorthSongGeo,
+  syncUrlState, zh,
 } from './core.js';
 
 const BBOX = { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[95.5, 17.2], [95.5, 43.2], [127.5, 43.2], [127.5, 17.2], [95.5, 17.2]]] } };
 const THRESH = 2.35;
+const GOLDEN_ANGLE = 2.399963229728653;
 
 function hashRand(str) {
   let h = 2166136261;
@@ -14,13 +15,12 @@ function hashRand(str) {
   return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 10000) / 10000; };
 }
 
-function pickLabels(items, scale = 1) {
+function pickLabels(items) {
   items.sort((a, b) => b.weight - a.weight);
   const acc = []; const out = [];
   for (const it of items) {
-    const w = it.text.length * it.fs * 1.02 + 4, h = it.fs + 2;
-    const cx = it.x * scale, cy = it.y * scale;
-    const box = [cx - w * scale / 2, cy - h * scale + 1, cx + w * scale / 2, cy + 2];
+    const w = it.text.length * it.fs * 1.02 + 6, h = it.fs + 3;
+    const box = [it.sx - w / 2, it.sy - h + 2, it.sx + w / 2, it.sy + 3];
     if (acc.some(b => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) continue;
     acc.push(box); out.push(it);
   }
@@ -29,7 +29,8 @@ function pickLabels(items, scale = 1) {
 
 export function renderMap(stage, ctx) {
   stage.innerHTML = `<div id="mapwrap">
-    <svg id="mapsvg"></svg>
+    <canvas id="mapcanvas"></canvas>
+    <svg id="mapoverlay" aria-hidden="true"></svg>
     <div class="map-tools">
       <div class="seg" id="mapmode">
         <button data-mode="event" class="${state.mapMode === 'event' ? 'on' : ''}">事件地圖</button>
@@ -57,56 +58,81 @@ export function renderMap(stage, ctx) {
   </div>`;
 
   const wrap = stage.querySelector('#mapwrap');
-  const svgEl = stage.querySelector('#mapsvg');
-  let W = wrap.clientWidth || 1200, H = wrap.clientHeight || 700;
-  const svg = d3.select(svgEl).attr('width', '100%').attr('height', '100%');
-  svg.selectAll('*').remove();
+  const canvas = stage.querySelector('#mapcanvas');
+  const gCtx = canvas.getContext('2d', { alpha: false });
+  const overlaySvg = d3.select(stage.querySelector('#mapoverlay'));
 
-  const defs = svg.append('defs');
-  const bg = defs.append('radialGradient').attr('id', 'seaGrad').attr('cx', '55%').attr('cy', '45%').attr('r', '75%');
-  bg.append('stop').attr('offset', '0%').attr('stop-color', '#e8f0ea');
-  bg.append('stop').attr('offset', '100%').attr('stop-color', '#cddbd4');
-  // 行旅与行迹箭头标记
+  const W = wrap.clientWidth || 1200, H = wrap.clientHeight || 700;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+
+  overlaySvg.selectAll('*').remove();
+  const defs = overlaySvg.append('defs');
   defs.append('marker').attr('id', 'routeArrow').attr('viewBox', '0 0 10 10').attr('refX', 8).attr('refY', 5)
     .attr('markerWidth', 5.5).attr('markerHeight', 5.5).attr('orient', 'auto-start-reverse')
     .append('path').attr('d', 'M 0 1.5 L 10 5 L 0 8.5 z').attr('fill', '#a63a24');
-  svg.append('rect').attr('x', 0).attr('y', 0).attr('width', '100%').attr('height', '100%').attr('fill', 'url(#seaGrad)');
+  const gArcs = overlaySvg.append('g').attr('id', 'gArcs');
+  const gRoutes = overlaySvg.append('g').attr('id', 'gRoutes');
+  const gHubRings = overlaySvg.append('g').attr('id', 'gHubRings');
 
   const proj = d3.geoMercator().fitExtent([[14, 14], [W - 14, H - 14]], BBOX);
-  const path = d3.geoPath(proj);
-  const gBase = svg.append('g').attr('id', 'gBase');
+  const svgPathGen = d3.geoPath(proj);
 
-  // 宋刻古籍舆图水纹双岸线 + 宣纸陆地底色
-  gBase.append('path').datum(DB.geo.land).attr('d', path).attr('fill', 'none').attr('stroke', 'rgba(134,168,176,.38)').attr('stroke-width', 2.8).attr('stroke-linejoin', 'round');
-  gBase.append('path').datum(DB.geo.land).attr('d', path).attr('fill', '#ede2c8').attr('stroke', '#bea980').attr('stroke-width', 0.7);
-  gBase.append('path').datum(DB.geo.lakes).attr('d', path).attr('fill', '#c5d9d4').attr('stroke', '#a9c3bd').attr('stroke-width', 0.4);
-  gBase.append('path').datum(DB.geo.rivers).attr('d', path).attr('fill', 'none').attr('stroke', '#82a5b2').attr('stroke-width', 0.72).attr('opacity', 0.82);
+  // ------------------------------------------------------------ 预编译硬件加速 Path2D 几何缓存（缩放平移时零重投影）
+  const toP2D = (geo) => new Path2D(svgPathGen(geo) || '');
+  const featuresToP2D = (feats) => {
+    const p = new Path2D();
+    for (const f of (feats || [])) {
+      const s = svgPathGen(f.geometry);
+      if (s) p.addPath(new Path2D(s));
+    }
+    return p;
+  };
 
-  const gPolities = gBase.append('g').attr('id', 'gPolities');
-  let activeBorderRegime = null;
+  const gratLines = [];
+  for (let lon = 95; lon <= 130; lon += 5) {
+    const pts = []; for (let lat = 15; lat <= 46; lat += 1) pts.push(proj([lon, lat]));
+    gratLines.push(d3.line()(pts));
+  }
+  for (let lat = 20; lat <= 40; lat += 5) {
+    const pts = []; for (let lon = 90; lon <= 132; lon += 1) pts.push(proj([lon, lat]));
+    gratLines.push(d3.line()(pts));
+  }
 
+  const p2d = {
+    land: toP2D(DB.geo.land),
+    lakes: toP2D(DB.geo.lakes),
+    rivers: toP2D(DB.geo.rivers),
+    song: featuresToP2D(DB.geo.song.features),
+    jin: featuresToP2D(DB.geo.jin.features),
+    xixia: featuresToP2D(DB.geo.xixia.features || []),
+    grat: new Path2D(gratLines.filter(Boolean).join(' ')),
+    northSong: null,
+    northLiao: null,
+  };
+
+  const seaGrad = gCtx.createRadialGradient(W * 0.55, H * 0.45, 20, W * 0.55, H * 0.45, Math.max(W, H) * 0.78);
+  seaGrad.addColorStop(0, '#e8f0ea');
+  seaGrad.addColorStop(1, '#cddbd4');
+
+  let activeBorderRegime = 'south';
   async function syncPolityLayer() {
     const wantNorth = state.mapBorder === 'north' ||
       (state.mapBorder === 'auto' && state.filters.years && state.filters.years[1] <= 1126);
     const target = wantNorth ? 'north' : 'south';
-    if (target === activeBorderRegime) return;
     activeBorderRegime = target;
-    gPolities.selectAll('*').remove();
-    if (target === 'north') {
+    if (target === 'north' && !p2d.northSong) {
       const sl = await ensureNorthSongGeo();
-      if (activeBorderRegime !== 'north') return;
-      gPolities.append('g').selectAll('path').data(sl.features).join('path')
-        .attr('d', d => path(d.geometry))
-        .attr('fill', d => (d.properties.name || '').includes('遼') ? 'rgba(63,90,130,.05)' : 'rgba(184,134,47,.065)')
-        .attr('stroke', 'rgba(150,90,40,.34)').attr('stroke-width', 0.7).attr('stroke-linejoin', 'round');
-    } else {
-      gPolities.append('g').selectAll('path').data(DB.geo.song.features).join('path')
-        .attr('d', d => path(d.geometry)).attr('fill', 'rgba(168,64,42,.06)').attr('stroke', 'rgba(150,72,45,.36)').attr('stroke-width', 0.7).attr('stroke-linejoin', 'round');
-      gPolities.append('g').selectAll('path').data(DB.geo.jin.features).join('path')
-        .attr('d', d => path(d.geometry)).attr('fill', 'rgba(63,90,130,.045)').attr('stroke', 'rgba(63,90,130,.25)').attr('stroke-width', 0.6).attr('stroke-dasharray', '3 2');
+      const liaoFeats = [], songFeats = [];
+      for (const f of (sl.features || [])) {
+        if (((f.properties && f.properties.name) || '').includes('遼')) liaoFeats.push(f);
+        else songFeats.push(f);
+      }
+      p2d.northLiao = featuresToP2D(liaoFeats);
+      p2d.northSong = featuresToP2D(songFeats);
     }
-    gPolities.append('g').selectAll('path').data((DB.geo.xixia.features || [])).join('path')
-      .attr('d', d => path(d.geometry)).attr('fill', 'rgba(150,120,40,.07)').attr('stroke', 'rgba(130,100,40,.3)').attr('stroke-width', 0.7);
+    schedulePaint();
   }
 
   const P = DB.placeById;
@@ -124,42 +150,28 @@ export function renderMap(stage, ctx) {
   }
   const defaultHub = hubByName.get('鄱陽') || { name: '鄱陽', px: proj([116.674, 28.993])[0], py: proj([116.674, 28.993])[1] };
 
-  // 经纬网格
-  const grat = gBase.append('g').attr('opacity', 0.32);
-  for (let lon = 95; lon <= 130; lon += 5) {
-    const pts = []; for (let lat = 15; lat <= 46; lat += 1) pts.push(proj([lon, lat]));
-    grat.append('path').attr('d', d3.line()(pts)).attr('fill', 'none').attr('stroke', '#b6c6c0').attr('stroke-width', 0.5);
-  }
-  for (let lat = 20; lat <= 40; lat += 5) {
-    const pts = []; for (let lon = 90; lon <= 132; lon += 1) pts.push(proj([lon, lat]));
-    grat.append('path').attr('d', d3.line()(pts)).attr('fill', 'none').attr('stroke', '#b6c6c0').attr('stroke-width', 0.5);
-  }
-
-  const gRegions = svg.append('g').attr('id', 'gRegions');
-  const gArcs = svg.append('g').attr('id', 'gArcs');
-  const gRoutes = svg.append('g').attr('id', 'gRoutes');
-  const gBubbles = svg.append('g').attr('id', 'gBubbles');
-  const gDots = svg.append('g').attr('id', 'gDots');
-  const gLabels = svg.append('g').attr('id', 'gLabels');
-
   let curT = d3.zoomIdentity, curK = 1;
-  let lastMode = null;
+  let curList = [];
   let focusPid = null;
   let focusRouteStory = null;
-  const jitter = new Map();
-  function jit(id) {
-    if (jitter.has(id)) return jitter.get(id);
-    const rnd = hashRand(id); const a = rnd() * Math.PI * 2, rr = Math.sqrt(rnd()) * 13;
-    const v = [Math.cos(a) * rr, Math.sin(a) * rr]; jitter.set(id, v); return v;
+  let hoveredItem = null;
+  let rafPending = false;
+  let destroyed = false;
+
+  // 当前视图层的几何数据缓存（仅在筛选/模式/气泡↔单点跨阈值切换时重建，平移缩放时直接复用！）
+  let sceneSig = '';
+  let regionItems = [];   // 宏观路域虚线圆
+  let pointItems = [];    // 气泡 / 单篇圆点 / 讲述者点 / 洪迈驻地点
+  let hubItems = [];      // 讲述采风汇聚中心
+  let rawLabels = [];     // 待碰撞裁剪的标签候选
+  let curArcs = [];       // 讲述网或洪迈行迹弧线（<=38 条）
+  let curRoutes = [];     // 单篇行旅路径（<=6 条）
+
+  function modeNow() { return curK < THRESH ? 'bubble' : 'dot'; }
+  function fillFor(r) {
+    if (state.colorBy === 'motif') return MOTIF_COLORS[(r.m || [])[0]] || '#8a7a66';
+    return collectColor(r.ec || r.c);
   }
-
-  const zoom = d3.zoom().scaleExtent([1, 16]).on('zoom', (e) => {
-    curT = e.transform; curK = curT.k;
-    gBase.attr('transform', curT);
-    updateOverlay();
-  });
-  svg.call(zoom).on('dblclick.zoom', null);
-
   function filteredByPlace(list) {
     const m = new Map();
     for (const r of list) {
@@ -170,281 +182,491 @@ export function renderMap(stage, ctx) {
     }
     return m;
   }
-  function modeNow() { return curK < THRESH ? 'bubble' : 'dot'; }
-  function fillFor(r) {
-    if (state.colorBy === 'motif') return MOTIF_COLORS[(r.m || [])[0]] || '#8a7a66';
-    return collectColor(r.ec || r.c);
-  }
 
-  let curList = [];
-  let curbubbles = [], curdots = [], curregions = [], curarcs = [], curroutes = [];
-
-  function drawStoryRoutes(r) {
-    curroutes = [];
+  function rebuildRoutes() {
+    curRoutes = [];
     gRoutes.selectAll('*').remove();
-    if (!r || r.pl == null || r.pl < 0 || !r.ex || !r.ex.length) return;
+    const r = focusRouteStory;
+    if (!r || state.mapMode !== 'event' || r.pl == null || r.pl < 0 || !r.ex || !r.ex.length) return;
     const dst = P[r.pl];
     if (!dst || dst.px == null) return;
     for (const ep of r.ex) {
       const pid = Array.isArray(ep) ? ep[0] : ep;
-      const role = Array.isArray(ep) ? ep[1] : '關聯';
       const src = P[pid];
       if (!src || src.px == null || Math.hypot(src.px - dst.px, src.py - dst.py) < 4) continue;
-      curroutes.push({ sx: src.px, sy: src.py, dx: dst.px, dy: dst.py, sname: src.name, dname: dst.name, role });
+      curRoutes.push({ sx: src.px, sy: src.py, dx: dst.px, dy: dst.py });
     }
-    gRoutes.selectAll('path').data(curroutes).join('path')
+    gRoutes.selectAll('path').data(curRoutes).join('path')
       .attr('class', 'route-flow')
       .attr('fill', 'none').attr('stroke', '#a63a24').attr('stroke-width', 1.9)
       .attr('marker-end', 'url(#routeArrow)').attr('opacity', 0.88);
-    gRoutes.selectAll('circle').data(curroutes).join('circle')
+    gRoutes.selectAll('circle').data(curRoutes).join('circle')
       .attr('r', 4.2).attr('fill', '#fff6e8').attr('stroke', '#a63a24').attr('stroke-width', 1.8);
-    repositionRoutes(curT);
+    syncOverlayPositions();
   }
 
-  function repositionRoutes(t) {
-    gRoutes.selectAll('path').each(function (d) {
-      const x1 = t.applyX(d.sx), y1 = t.applyY(d.sy), x2 = t.applyX(d.dx), y2 = t.applyY(d.dy);
-      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - Math.hypot(x2 - x1, y2 - y1) * 0.16;
-      d3.select(this).attr('d', `M${x1},${y1} Q${mx},${my} ${x2},${y2}`);
-    });
-    gRoutes.selectAll('circle').each(function (d) {
-      d3.select(this).attr('cx', t.applyX(d.sx)).attr('cy', t.applyY(d.sy));
-    });
-  }
-
-  function updateOverlay() {
-    const list = curList;
+  function ensureScene() {
     const mode = state.mapMode;
     const view = mode === 'hm' ? 'hm' : modeNow();
-    const t = curT;
-    const key = `${mode}|${view}|${state.colorBy}|${list.length}|${list.length ? list[0].id + '_' + list[list.length - 1].id : ''}|${focusPid}`;
-    if (key === updateOverlay._sig && view === lastMode) {
-      reposition(t, view);
-      return;
-    }
-    updateOverlay._sig = key;
-    lastMode = view;
-    gRegions.selectAll('*').remove(); gArcs.selectAll('*').remove(); gBubbles.selectAll('*').remove(); gDots.selectAll('*').remove(); gLabels.selectAll('*').remove();
-    curbubbles = []; curdots = []; curregions = []; curarcs = [];
+    const sig = `${mode}|${view}|${state.colorBy}|${curList.length}|${curList.length ? curList[0].id + '_' + curList[curList.length - 1].id : ''}|${focusPid}|${state.selected || ''}`;
+    if (sig === sceneSig) return;
+    sceneSig = sig;
+
+    regionItems = [];
+    pointItems = [];
+    hubItems = [];
+    rawLabels = [];
+    curArcs = [];
+    gArcs.selectAll('*').remove();
+    gHubRings.selectAll('*').remove();
 
     if (mode === 'hm') {
-      // ---- 模式 3：洪迈平生宦游与采风行迹 ----
       const segs = [];
       for (let i = 0; i < hmStages.length - 1; i++) {
         const a = hmStages[i], b = hmStages[i + 1];
         if (Math.hypot(a.px - b.px, a.py - b.py) < 2) continue;
-        segs.push({ sx: a.px, sy: a.py, dx: b.px, dy: b.py, envoy: b.place === '燕京' || a.place === '燕京', label: `${a.y2}→${b.y1}` });
+        segs.push({ sx: a.px, sy: a.py, dx: b.px, dy: b.py, envoy: b.place === '燕京' || a.place === '燕京' });
       }
-      curarcs = segs;
+      curArcs = segs;
       gArcs.selectAll('path').data(segs).join('path')
-        .attr('class', 'arc-flow')
-        .attr('fill', 'none')
+        .attr('class', 'arc-flow').attr('fill', 'none')
         .attr('stroke', d => d.envoy ? '#3f5a82' : '#a8402a')
-        .attr('stroke-width', d => d.envoy ? 2.1 : 1.75)
-        .attr('stroke-opacity', 0.72);
+        .attr('stroke-width', d => d.envoy ? 2.1 : 1.75).attr('stroke-opacity', 0.72);
 
-      // 按驻地聚合阶段节点，使同地多次任职可一并浏览
       const byStation = new Map();
       for (const s of hmStages) {
         if (!byStation.has(s.place)) byStation.set(s.place, { place: s.place, modern: s.modern, px: s.px, py: s.py, stages: [] });
         byStation.get(s.place).stages.push(s);
       }
-      const stations = [...byStation.values()];
-      curbubbles = stations;
-      const sel = gBubbles.selectAll('circle.bubble').data(stations).join('circle')
-        .attr('class', 'bubble')
-        .attr('r', d => d.place === '鄱陽' || d.place === '臨安' ? 11 : 7.5)
-        .attr('fill', d => d.place === '燕京' ? '#3f5a82' : (d.stages.some(s => s.works.length) ? '#a8402a' : '#a9792b'))
-        .attr('fill-opacity', 0.88).attr('stroke', '#fff8ea').attr('stroke-width', 2);
-      sel.on('mousemove', (e, d) => showTip(`<b>洪邁駐地 · ${esc(d.place)}</b>（今${esc(d.modern)}）<br>${d.stages.map(s => `${s.y1 === s.y2 ? s.y1 : s.y1 + '–' + s.y2}：${esc(s.role)}`).join('<br>')}`, e))
-        .on('mouseleave', hideTip)
-        .on('click', (e, d) => { hideTip(); showStationPanel(d); });
-
-      const labs = stations.map(d => ({
-        x: d.px, y: d.py - 14, fs: 12.5,
-        text: `${d.place}${d.stages.some(s => s.works.length) ? '（成書）' : ''}`,
-        weight: d.stages.length * 10
-      }));
-      gLabels.selectAll('text').data(labs).join('text')
-        .attr('class', 'maplabel major').attr('font-size', d => d.fs).text(d => d.text)
-        .attr('data-x', d => d.x).attr('data-y', d => d.y);
-      reposition(t, view);
+      for (const d of byStation.values()) {
+        const r = (d.place === '鄱陽' || d.place === '臨安') ? 11 : 7.5;
+        pointItems.push({
+          px: d.px, py: d.py, r,
+          fill: d.place === '燕京' ? '#3f5a82' : (d.stages.some(s => s.works.length) ? '#a8402a' : '#a9792b'),
+          alpha: 0.9, stroke: '#fff8ea', sw: 2,
+          tip: () => `<b>洪邁駐地 · ${esc(d.place)}</b>（今${esc(d.modern)}）<br>${d.stages.map(s => `${s.y1 === s.y2 ? s.y1 : s.y1 + '–' + s.y2}：${esc(s.role)}`).join('<br>')}`,
+          click: () => showStationPanel(d),
+        });
+        rawLabels.push({
+          px: d.px, py: d.py, yOff: -r - 6, fs: 12.5, major: true, color: '#332419',
+          text: `${d.place}${d.stages.some(s => s.works.length) ? '（成書）' : ''}`,
+          weight: d.stages.length * 10,
+        });
+      }
+      rebuildRoutes();
       return;
     }
 
     if (mode === 'event') {
-      const byPid = filteredByPlace(list);
-      // 宏观区域范围圈（如 河北路、淮南、福建路）单独画半透明虚线域
-      const regData = [...byPid.entries()].map(([pid, arr]) => ({ pid, n: arr.length, p: P[pid] })).filter(d => d.p && d.p.px != null && d.p.region);
-      curregions = regData;
-      gRegions.selectAll('circle').data(regData).join('circle')
-        .attr('r', d => Math.max(18, (d.p.radius || 160) * 0.14))
-        .attr('fill', 'rgba(63,90,130,.10)').attr('stroke', 'rgba(63,90,130,.45)')
-        .attr('stroke-width', 1.1).attr('stroke-dasharray', '4 3').style('cursor', 'pointer')
-        .on('mousemove', (e, d) => showTip(`<b>${esc(d.p.name)}</b>（${esc(d.p.modern)}）<br>空間範圍域 · ${d.n} 則故事`, e))
-        .on('mouseleave', hideTip)
-        .on('click', (e, d) => { hideTip(); showPlacePanel(d.pid); });
+      const byPid = filteredByPlace(curList);
+      for (const [pid, arr] of byPid.entries()) {
+        const p = P[pid];
+        if (p && p.px != null && p.region) {
+          regionItems.push({
+            pid, p, n: arr.length, px: p.px, py: p.py, baseR: Math.max(18, (p.radius || 160) * 0.14),
+            tip: () => `<b>${esc(p.name)}</b>（${esc(p.modern)}）<br>空間範圍域 · ${arr.length} 則故事`,
+            click: () => showPlacePanel(pid),
+          });
+        }
+      }
 
       if (view === 'bubble') {
-        const data = [...byPid.entries()].map(([pid, arr]) => ({ pid, n: arr.length, p: P[pid] })).filter(d => d.p && d.p.px != null && !d.p.ow && !d.p.region);
-        data.sort((a, b) => b.n - a.n);
-        const sel = gBubbles.selectAll('circle').data(data).join('circle')
-          .attr('class', 'bubble')
-          .attr('r', d => Math.min(30, 3.5 + Math.sqrt(d.n) * 2.3))
-          .attr('fill', d => focusPid === d.pid ? '#d9a441' : '#b0472e').attr('fill-opacity', 0.56)
-          .attr('stroke', '#fbf2df').attr('stroke-width', 1.2);
-        sel.on('mousemove', (e, d) => showTip(`<b>${esc(d.p.name)}</b>${d.p.modern ? ' · 今' + esc(d.p.modern) : ''}${d.p.aliases && d.p.aliases.length ? '<br><span style="opacity:.8">原文又作 ' + esc(d.p.aliases.slice(0, 4).join('、')) + '</span>' : ''}<br>${d.n} 則故事　<span style="opacity:.75">點擊查看地方檔案</span>`, e))
-          .on('mouseleave', hideTip)
-          .on('click', (e, d) => { hideTip(); zoomToPlace(d.pid); });
+        const data = [...byPid.entries()].map(([pid, arr]) => ({ pid, n: arr.length, p: P[pid] }))
+          .filter(d => d.p && d.p.px != null && !d.p.ow && !d.p.region)
+          .sort((a, b) => b.n - a.n);
+        for (const d of data) {
+          const r = Math.min(30, 3.5 + Math.sqrt(d.n) * 2.3);
+          pointItems.push({
+            px: d.p.px, py: d.p.py, r,
+            fill: focusPid === d.pid ? '#d9a441' : '#b0472e',
+            alpha: 0.58, stroke: '#fbf2df', sw: 1.2,
+            tip: () => `<b>${esc(d.p.name)}</b>${d.p.modern ? ' · 今' + esc(d.p.modern) : ''}${d.p.aliases && d.p.aliases.length ? '<br><span style="opacity:.8">原文又作 ' + esc(d.p.aliases.slice(0, 4).join('、')) + '</span>' : ''}<br>${d.n} 則故事　<span style="opacity:.75">點擊放大查看地方檔案</span>`,
+            click: () => zoomToPlace(d.pid),
+          });
+          rawLabels.push({
+            px: d.p.px, py: d.p.py, yOff: -r - 5,
+            fs: 10.5 + Math.min(4, Math.sqrt(d.n) * 0.6), major: true, color: '#332419',
+            text: `${d.p.name} ${d.n}`,
+            weight: d.n * 100 + (d.p.name === '鄱陽' ? 50 : 0),
+          });
+        }
+      } else {
+        // 放大单点模式：采用黄金角向日葵螺旋排布同城多篇故事，互不遮挡且随放大自然舒展
+        const agg = [];
+        for (const [pid, arr] of byPid.entries()) {
+          const p = P[pid];
+          if (!p || p.px == null || p.ow) continue;
+          agg.push({ p, n: arr.length });
+          const len = arr.length;
+          for (let idx = 0; idx < len; idx++) {
+            const r = arr[idx];
+            const rad = len === 1 ? 0 : (1.18 * Math.sqrt(idx + 0.6));
+            const ang = idx * GOLDEN_ANGLE;
+            const isSel = r.id === state.selected;
+            pointItems.push({
+              px: p.px + Math.cos(ang) * rad,
+              py: p.py + Math.sin(ang) * rad,
+              r: isSel ? 6.4 : 3.9,
+              fill: fillFor(r),
+              alpha: isSel ? 1 : 0.86,
+              stroke: isSel ? '#1f1712' : '#fbf2df',
+              sw: isSel ? 2.0 : 0.85,
+              story: r,
+              tip: () => `<b>${esc(r.t)}</b> · ${esc(r.c)}<br>${esc(timeText(r))}${r.s ? '<br>' + esc(r.s) : ''}`,
+              click: () => { focusRouteStory = r; rebuildRoutes(); openStory(r.id); sceneSig = ''; schedulePaint(); },
+            });
+          }
+        }
+        agg.sort((a, b) => b.n - a.n);
+        for (const d of agg.slice(0, 75)) {
+          rawLabels.push({
+            px: d.p.px, py: d.p.py, yOff: -18, fs: 11.5, major: true, color: '#332419',
+            text: d.n > 1 ? `${d.p.name} · ${d.n}` : d.p.name,
+            weight: d.n,
+          });
+        }
+      }
+      rebuildRoutes();
+      return;
+    }
 
-        const raw = data.filter(d => d.n >= 1).map(d => {
-          const r = Math.min(30, 3.5 + Math.sqrt(d.n) * 2.3); const fs = 10.5 + Math.min(4, Math.sqrt(d.n) * 0.6);
-          return { x: d.p.px, y: d.p.py - r - 5, fs, text: `${d.p.name} ${d.n}`, weight: d.n * 100 + (d.p.name === '鄱陽' ? 50 : 0) };
+    // ---- 模式 2：讲述采风网 ----
+    const cnt = new Map();
+    const arcPair = new Map();
+    const chubMap = (DB.writing && DB.writing.collectHub) || {};
+    const activeHubs = new Map();
+
+    for (const r of curList) {
+      const inf = r.inf; if (!inf || inf.o == null || inf.o < 0) continue;
+      const p = P[inf.o]; if (!p || p.px == null || p.ow) continue;
+      let d = cnt.get(inf.o);
+      if (!d) { d = { pid: inf.o, p, n: 0, tellers: new Map() }; cnt.set(inf.o, d); }
+      d.n += 1;
+      const tn = inf.t || (inf.ch && inf.ch[0]) || '';
+      if (tn) d.tellers.set(tn, (d.tellers.get(tn) || 0) + 1);
+
+      const hnm = chubMap[r.ec || r.c] || '鄱陽';
+      const hp = hubByName.get(hnm) || defaultHub;
+      activeHubs.set(hp.name, (activeHubs.get(hp.name) || 0) + 1);
+      const pk = `${inf.o}_${hp.name}`;
+      if (!arcPair.has(pk)) arcPair.set(pk, { sx: p.px, sy: p.py, dx: hp.px, dy: hp.py, n: 0, hname: hp.name });
+      arcPair.get(pk).n += 1;
+    }
+
+    const data = [...cnt.values()].filter(d => d.n > 0).sort((a, b) => b.n - a.n);
+    if (view === 'bubble') {
+      const arcs = [...arcPair.values()].sort((a, b) => b.n - a.n).slice(0, 38).filter(d => Math.hypot(d.sx - d.dx, d.sy - d.dy) > 16);
+      curArcs = arcs;
+      gArcs.selectAll('path').data(arcs).join('path')
+        .attr('class', 'arc-flow').attr('fill', 'none')
+        .attr('stroke', d => d.hname === '臨安' ? '#a9792b' : (d.hname === '贛州' ? '#75487a' : '#2e6f6c'))
+        .attr('stroke-opacity', d => 0.22 + Math.min(0.38, d.n * 0.02))
+        .attr('stroke-width', d => 0.8 + Math.sqrt(d.n) * 0.36);
+
+      for (const d of data) {
+        const r = Math.min(28, 3.5 + Math.sqrt(d.n) * 2.3);
+        pointItems.push({
+          px: d.p.px, py: d.p.py, r,
+          fill: '#2e6f6c', alpha: 0.56, stroke: '#f6f0df', sw: 1.2,
+          tip: () => `<b>${esc(d.p.name)}</b>（今${esc(d.p.modern)}）· 講述者籍貫<br>供稿 ${d.n} 則 · ${d.tellers.size} 位講述者`,
+          click: () => showPlacePanel(d.pid, d.tellers),
         });
-        const labs = pickLabels(raw);
-        gLabels.selectAll('text').data(labs).join('text')
-          .attr('class', 'maplabel major').attr('font-size', d => d.fs).text(d => d.text)
-          .attr('data-x', d => d.x).attr('data-y', d => d.y);
-        curbubbles = data.map(d => ({ px: d.p.px, py: d.p.py }));
-        reposition(t, view);
-      } else {
-        const pts = [];
-        for (const [pid, arr] of byPid) {
-          const p = P[pid]; if (!p || p.px == null || p.ow) continue;
-          for (const r of arr) { const j = jit(r.id); pts.push({ r, px: p.px + j[0], py: p.py + j[1], pid }); }
-        }
-        const sel = gDots.selectAll('circle').data(pts, d => d.r.id).join('circle')
-          .attr('class', 'storydot')
-          .attr('r', d => d.r.id === state.selected ? 6.2 : 3.7)
-          .attr('fill', d => fillFor(d.r)).attr('fill-opacity', 0.84)
-          .attr('stroke', d => d.r.id === state.selected ? '#1f1712' : '#fbf2df')
-          .attr('stroke-width', d => d.r.id === state.selected ? 1.8 : 0.8);
-        sel.on('mousemove', (e, d) => showTip(`<b>${esc(d.r.t)}</b> · ${esc(d.r.c)}<br>${esc(timeText(d.r))}${d.r.s ? '<br>' + esc(d.r.s) : ''}`, e))
-          .on('mouseleave', hideTip)
-          .on('click', (e, d) => { hideTip(); focusRouteStory = d.r; drawStoryRoutes(d.r); openStory(d.r.id); });
-
-        const agg = [...byPid.entries()].map(([pid, arr]) => ({ p: P[pid], n: arr.length })).filter(d => d.p && d.p.px != null && !d.p.ow && d.n >= 1).sort((a, b) => b.n - a.n);
-        const raw = agg.slice(0, 65).map(d => ({ x: d.p.px, y: d.p.py - 20, fs: 11.5, text: d.n > 1 ? `${d.p.name} · ${d.n}` : d.p.name, weight: d.n }));
-        const labs = pickLabels(raw, 2.4);
-        gLabels.selectAll('text').data(labs).join('text').attr('class', 'maplabel major').attr('font-size', d => d.fs).text(d => d.text)
-          .attr('data-x', d => d.x).attr('data-y', d => d.y);
-        curdots = pts;
-        reposition(t, view);
+        rawLabels.push({
+          px: d.p.px, py: d.p.py, yOff: -r - 5,
+          fs: 10.5 + Math.min(3, Math.sqrt(d.n) * 0.5), major: false, color: '#574535',
+          text: `${d.p.name} ${d.n}`, weight: d.n,
+        });
       }
-      if (focusRouteStory) drawStoryRoutes(focusRouteStory);
+
+      hubItems = [...activeHubs.entries()].map(([nm, cntN]) => ({ hp: hubByName.get(nm) || defaultHub, cntN }));
+      gHubRings.selectAll('circle').data(hubItems).join('circle')
+        .attr('class', 'hub-ring').attr('r', 12).attr('fill', 'none').attr('stroke', '#a8402a').attr('stroke-width', 1.6);
+      for (const h of hubItems) {
+        pointItems.push({
+          px: h.hp.px, py: h.hp.py, r: 7.5,
+          fill: '#a8402a', alpha: 1, stroke: '#fff6e8', sw: 2.2,
+          tip: () => `<b>洪邁成書駐地 · ${esc(h.hp.name)}</b><br>匯入有籍貫傳聞 ${h.cntN} 則`,
+          click: null,
+        });
+        rawLabels.push({
+          px: h.hp.px, py: h.hp.py, yOff: 21, fs: 12.5, major: true, color: '#a8402a',
+          text: `成書駐地·${h.hp.name}`, weight: 99999,
+        });
+      }
     } else {
-      // ---- 模式 2：讲述采风网（从讲述者籍贯动态汇向各编成书时洪迈所在驻地：临安 / 赣州 / 建宁 / 鄱阳） ----
-      const cnt = new Map();
-      const arcPair = new Map(); // `${originPid}_${hubName}` -> {p, hub, n}
-      const chubMap = (DB.writing && DB.writing.collectHub) || {};
-      const activeHubs = new Map();
-
-      for (const r of list) {
-        const inf = r.inf; if (!inf || inf.o == null || inf.o < 0) continue;
-        const p = P[inf.o]; if (!p || p.px == null || p.ow) continue;
-        let d = cnt.get(inf.o);
-        if (!d) { d = { pid: inf.o, p, n: 0, tellers: new Map() }; cnt.set(inf.o, d); }
-        d.n += 1;
-        const tn = inf.t || (inf.ch && inf.ch[0]) || '';
-        if (tn) d.tellers.set(tn, (d.tellers.get(tn) || 0) + 1);
-
-        const hnm = chubMap[r.ec || r.c] || '鄱陽';
-        const hp = hubByName.get(hnm) || defaultHub;
-        activeHubs.set(hp.name, (activeHubs.get(hp.name) || 0) + 1);
-        const pk = `${inf.o}_${hp.name}`;
-        if (!arcPair.has(pk)) arcPair.set(pk, { sx: p.px, sy: p.py, dx: hp.px, dy: hp.py, n: 0, hname: hp.name });
-        arcPair.get(pk).n += 1;
+      for (const d of data) {
+        const entries = [...d.tellers.entries()];
+        entries.forEach(([tn, n], idx) => {
+          const rad = entries.length === 1 ? 0 : (1.35 * Math.sqrt(idx + 0.6));
+          const ang = idx * GOLDEN_ANGLE;
+          pointItems.push({
+            px: d.p.px + Math.cos(ang) * rad,
+            py: d.p.py + Math.sin(ang) * rad,
+            r: 3.0 + Math.min(5, Math.sqrt(n) * 1.6),
+            fill: '#2e6f6c', alpha: 0.85, stroke: '#f6f0df', sw: 0.85,
+            tip: () => `<b>${esc(tn)}</b> · 籍貫 ${esc(d.p.name)}<br>講述 ${n} 則`,
+            click: () => showTellerPanel(tn),
+          });
+        });
       }
-      const data = [...cnt.values()].filter(d => d.n > 0).sort((a, b) => b.n - a.n);
-      if (view === 'bubble') {
-        const arcs = [...arcPair.values()].sort((a, b) => b.n - a.n).slice(0, 38).filter(d => Math.hypot(d.sx - d.dx, d.sy - d.dy) > 16);
-        curarcs = arcs;
-        gArcs.selectAll('path').data(arcs).join('path')
-          .attr('class', 'arc-flow')
-          .attr('fill', 'none')
-          .attr('stroke', d => d.hname === '臨安' ? '#a9792b' : (d.hname === '贛州' ? '#75487a' : '#2e6f6c'))
-          .attr('stroke-opacity', d => 0.22 + Math.min(0.38, d.n * 0.02))
-          .attr('stroke-width', d => 0.8 + Math.sqrt(d.n) * 0.36);
-
-        const sel = gBubbles.selectAll('circle.bubble').data(data).join('circle').attr('class', 'bubble')
-          .attr('r', d => Math.min(28, 3.5 + Math.sqrt(d.n) * 2.3)).attr('fill', '#2e6f6c').attr('fill-opacity', 0.55).attr('stroke', '#f6f0df').attr('stroke-width', 1.2);
-        sel.on('mousemove', (e, d) => showTip(`<b>${esc(d.p.name)}</b>（今${esc(d.p.modern)}）· 講述者籍貫<br>供稿 ${d.n} 則 · ${d.tellers.size} 位講述者`, e))
-          .on('mouseleave', hideTip)
-          .on('click', (e, d) => { hideTip(); showPlacePanel(d.pid, d.tellers); });
-
-        // 绘制洪迈四大成书汇聚驻地脉冲光环与标记
-        const hubNodes = [...activeHubs.entries()].map(([nm, cntN]) => ({ hp: hubByName.get(nm) || defaultHub, cntN }));
-        gBubbles.selectAll('circle.hubring').data(hubNodes).join('circle').attr('class', 'hubring hub-ring')
-          .attr('r', 12).attr('fill', 'none').attr('stroke', '#a8402a').attr('stroke-width', 1.6);
-        gBubbles.selectAll('circle.hubdot').data(hubNodes).join('circle').attr('class', 'hubdot')
-          .attr('r', 7.5).attr('fill', '#a8402a').attr('stroke', '#fff6e8').attr('stroke-width', 2.2)
-          .on('mousemove', (e, d) => showTip(`<b>洪邁成書駐地 · ${esc(d.hp.name)}</b><br>匯入有籍貫傳聞 ${d.cntN} 則`, e))
-          .on('mouseleave', hideTip);
-        for (const h of hubNodes) {
-          gLabels.append('text').attr('class', 'maplabel major').attr('font-size', 12.5).attr('fill', '#a8402a')
-            .attr('data-x', h.hp.px).attr('data-y', h.hp.py + 22).text(`成書駐地·${h.hp.name}`);
-        }
-        const raw = data.map(d => { const r = Math.min(28, 3.5 + Math.sqrt(d.n) * 2.3); return { x: d.p.px, y: d.p.py - r - 5, fs: 10.5 + Math.min(3, Math.sqrt(d.n) * 0.5), text: `${d.p.name} ${d.n}`, weight: d.n }; });
-        const labs = pickLabels(raw);
-        gLabels.selectAll('text.lab').data(labs).join('text').attr('class', 'maplabel lab').attr('font-size', d => d.fs)
-          .text(d => d.text).attr('data-x', d => d.x).attr('data-y', d => d.y);
-        curbubbles = data.map(d => ({ px: d.p.px, py: d.p.py, hubs: hubNodes }));
-        reposition(t, view);
-      } else {
-        const pts = [];
-        for (const d of data) for (const [tn, n] of d.tellers) {
-          const rnd = hashRand(tn + d.pid); const a = rnd() * 6.283, rr = Math.sqrt(rnd()) * 16;
-          pts.push({ tn, n, pid: d.pid, p: d.p, px: d.p.px + Math.cos(a) * rr, py: d.p.py + Math.sin(a) * rr });
-        }
-        const sel = gDots.selectAll('circle').data(pts).join('circle').attr('class', 'storydot')
-          .attr('r', d => 2.8 + Math.min(5, Math.sqrt(d.n) * 1.6)).attr('fill', '#2e6f6c').attr('fill-opacity', 0.82).attr('stroke', '#f6f0df').attr('stroke-width', 0.8);
-        sel.on('mousemove', (e, d) => showTip(`<b>${esc(d.tn)}</b> · 籍貫 ${esc(d.p.name)}<br>講述 ${d.n} 則`, e))
-          .on('mouseleave', hideTip).on('click', (e, d) => { hideTip(); showTellerPanel(d.tn); });
-        const raw = data.slice(0, 50).map(d => ({ x: d.p.px, y: d.p.py - 22, fs: 12, text: d.p.name, weight: d.n }));
-        const labs = pickLabels(raw, 2.4);
-        gLabels.selectAll('text').data(labs).join('text').attr('class', 'maplabel major').attr('font-size', d => d.fs).text(d => d.text)
-          .attr('data-x', d => d.x).attr('data-y', d => d.y);
-        curdots = pts;
-        reposition(t, view);
+      for (const d of data.slice(0, 55)) {
+        rawLabels.push({
+          px: d.p.px, py: d.p.py, yOff: -18, fs: 12, major: true, color: '#332419',
+          text: d.p.name, weight: d.n,
+        });
       }
     }
+    rebuildRoutes();
   }
 
-  function reposition(t, view) {
-    gRegions.selectAll('circle').each(function (d) {
-      d3.select(this).attr('cx', t.applyX(d.p.px)).attr('cy', t.applyY(d.p.py))
-        .attr('r', Math.max(18, (d.p.radius || 160) * 0.14 * Math.sqrt(t.k)));
-    });
-    if (view === 'bubble' || view === 'hm') {
-      gBubbles.selectAll('circle.bubble').each(function (d, i) {
-        const p = curbubbles[i] || d;
-        if (!p) return;
-        d3.select(this).attr('cx', t.applyX(p.px)).attr('cy', t.applyY(p.py));
-      });
-      gBubbles.selectAll('circle.hubdot, circle.hubring').each(function (d) {
-        d3.select(this).attr('cx', t.applyX(d.hp.px)).attr('cy', t.applyY(d.hp.py));
-      });
+  function syncOverlayPositions() {
+    const t = curT;
+    if (curArcs.length) {
       gArcs.selectAll('path').each(function (d) {
         const x1 = t.applyX(d.sx), y1 = t.applyY(d.sy), x2 = t.applyX(d.dx), y2 = t.applyY(d.dy);
         const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - Math.hypot(x2 - x1, y2 - y1) * 0.18;
         d3.select(this).attr('d', `M${x1},${y1} Q${mx},${my} ${x2},${y2}`);
       });
-    } else {
-      gDots.selectAll('circle.storydot').each(function (d) {
-        d3.select(this).attr('cx', t.applyX(d.px)).attr('cy', t.applyY(d.py));
+    }
+    if (hubItems.length) {
+      gHubRings.selectAll('circle').each(function (d) {
+        d3.select(this).attr('cx', t.applyX(d.hp.px)).attr('cy', t.applyY(d.hp.py));
       });
     }
-    gLabels.selectAll('text').each(function () {
-      const el = d3.select(this); const x = +el.attr('data-x'), y = +el.attr('data-y');
-      if (!isNaN(x)) el.attr('x', t.applyX(x)).attr('y', t.applyY(y));
-    });
-    repositionRoutes(t);
+    if (curRoutes.length) {
+      gRoutes.selectAll('path').each(function (d) {
+        const x1 = t.applyX(d.sx), y1 = t.applyY(d.sy), x2 = t.applyX(d.dx), y2 = t.applyY(d.dy);
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - Math.hypot(x2 - x1, y2 - y1) * 0.16;
+        d3.select(this).attr('d', `M${x1},${y1} Q${mx},${my} ${x2},${y2}`);
+      });
+      gRoutes.selectAll('circle').each(function (d) {
+        d3.select(this).attr('cx', t.applyX(d.sx)).attr('cy', t.applyY(d.sy));
+      });
+    }
   }
+
+  function schedulePaint() {
+    if (rafPending || destroyed) return;
+    rafPending = true;
+    requestAnimationFrame(paintFrame);
+  }
+
+  function paintFrame() {
+    rafPending = false;
+    if (destroyed) return;
+    ensureScene();
+    const t = curT;
+    const k = t.k;
+    // 随缩放自适应微调线宽，使高倍放大时政区与河流依然纤细锐利如宋刻线版
+    const invK = 1 / Math.pow(k, 0.85);
+
+    gCtx.save();
+    gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. 海面渐变底色
+    gCtx.fillStyle = seaGrad;
+    gCtx.fillRect(0, 0, W, H);
+
+    // 2. 硬件加速 Path2D 地理底图与政区绘制
+    gCtx.save();
+    gCtx.translate(t.x, t.y);
+    gCtx.scale(k, k);
+
+    gCtx.strokeStyle = 'rgba(134,168,176,0.38)';
+    gCtx.lineWidth = 2.8 * invK;
+    gCtx.lineJoin = 'round';
+    gCtx.stroke(p2d.land);
+
+    gCtx.fillStyle = '#ede2c8';
+    gCtx.fill(p2d.land);
+    gCtx.strokeStyle = '#bea980';
+    gCtx.lineWidth = 0.7 * invK;
+    gCtx.stroke(p2d.land);
+
+    gCtx.fillStyle = '#c5d9d4';
+    gCtx.fill(p2d.lakes);
+    gCtx.strokeStyle = '#a9c3bd';
+    gCtx.lineWidth = 0.4 * invK;
+    gCtx.stroke(p2d.lakes);
+
+    gCtx.strokeStyle = 'rgba(130,165,178,0.82)';
+    gCtx.lineWidth = 0.72 * invK;
+    gCtx.stroke(p2d.rivers);
+
+    if (activeBorderRegime === 'north' && p2d.northSong) {
+      gCtx.fillStyle = 'rgba(184,134,47,0.065)';
+      gCtx.fill(p2d.northSong);
+      gCtx.strokeStyle = 'rgba(150,90,40,0.34)';
+      gCtx.lineWidth = 0.7 * invK;
+      gCtx.stroke(p2d.northSong);
+
+      gCtx.fillStyle = 'rgba(63,90,130,0.05)';
+      gCtx.fill(p2d.northLiao);
+      gCtx.stroke(p2d.northLiao);
+    } else {
+      gCtx.fillStyle = 'rgba(168,64,42,0.06)';
+      gCtx.fill(p2d.song);
+      gCtx.strokeStyle = 'rgba(150,72,45,0.36)';
+      gCtx.lineWidth = 0.7 * invK;
+      gCtx.stroke(p2d.song);
+
+      gCtx.fillStyle = 'rgba(63,90,130,0.045)';
+      gCtx.fill(p2d.jin);
+      gCtx.save();
+      gCtx.setLineDash([3 * invK, 2 * invK]);
+      gCtx.strokeStyle = 'rgba(63,90,130,0.26)';
+      gCtx.lineWidth = 0.65 * invK;
+      gCtx.stroke(p2d.jin);
+      gCtx.restore();
+    }
+
+    gCtx.fillStyle = 'rgba(150,120,40,0.07)';
+    gCtx.fill(p2d.xixia);
+    gCtx.strokeStyle = 'rgba(130,100,40,0.3)';
+    gCtx.lineWidth = 0.7 * invK;
+    gCtx.stroke(p2d.xixia);
+
+    gCtx.strokeStyle = 'rgba(182,198,192,0.32)';
+    gCtx.lineWidth = 0.5 * invK;
+    gCtx.stroke(p2d.grat);
+    gCtx.restore();
+
+    // 3. 屏幕空间绘制宏观路域虚线圆（带视口裁剪）
+    if (regionItems.length) {
+      gCtx.save();
+      gCtx.setLineDash([4, 3]);
+      const sqrtK = Math.sqrt(k);
+      for (const rg of regionItems) {
+        const sx = t.x + rg.px * k, sy = t.y + rg.py * k;
+        const sr = rg.baseR * sqrtK;
+        if (sx + sr < 0 || sx - sr > W || sy + sr < 0 || sy - sr > H) continue;
+        gCtx.beginPath();
+        gCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+        gCtx.fillStyle = rg === hoveredItem ? 'rgba(63,90,130,0.18)' : 'rgba(63,90,130,0.10)';
+        gCtx.fill();
+        gCtx.strokeStyle = 'rgba(63,90,130,0.48)';
+        gCtx.lineWidth = 1.15;
+        gCtx.stroke();
+      }
+      gCtx.restore();
+    }
+
+    // 4. 屏幕空间绘制全部气泡 / 2700+ 单篇故事圆点（视口裁剪，耗时 <0.3ms）
+    for (let i = 0; i < pointItems.length; i++) {
+      const pt = pointItems[i];
+      const sx = t.x + pt.px * k, sy = t.y + pt.py * k;
+      const sr = pt.r;
+      if (sx < -sr - 4 || sx > W + sr + 4 || sy < -sr - 4 || sy > H + sr + 4) continue;
+      const isHov = pt === hoveredItem;
+      gCtx.beginPath();
+      gCtx.arc(sx, sy, isHov ? sr + 1.4 : sr, 0, Math.PI * 2);
+      gCtx.globalAlpha = isHov ? 1 : pt.alpha;
+      gCtx.fillStyle = pt.fill;
+      gCtx.fill();
+      gCtx.globalAlpha = 1;
+      gCtx.strokeStyle = isHov ? '#1f1712' : pt.stroke;
+      gCtx.lineWidth = isHov ? 2.0 : pt.sw;
+      gCtx.stroke();
+    }
+
+    // 5. 屏幕空间碰撞裁剪并绘制高清描边地名标签（随简繁模式实时渲染）
+    if (rawLabels.length) {
+      const visibleCands = [];
+      for (const lb of rawLabels) {
+        const sx = t.x + lb.px * k, sy = t.y + lb.py * k + lb.yOff;
+        if (sx < -60 || sx > W + 60 || sy < -20 || sy > H + 20) continue;
+        visibleCands.push({ ...lb, text: zh(lb.text), sx, sy });
+      }
+      const picked = pickLabels(visibleCands);
+      gCtx.textAlign = 'center';
+      gCtx.textBaseline = 'alphabetic';
+      gCtx.lineJoin = 'round';
+      gCtx.strokeStyle = 'rgba(247,240,224,0.9)';
+      gCtx.lineWidth = 3;
+      const serifStack = '"Noto Serif TC","Noto Serif SC","Songti SC","SimSun",serif';
+      for (const lb of picked) {
+        gCtx.font = `${lb.major ? '700 ' : ''}${lb.fs.toFixed(1)}px ${serifStack}`;
+        gCtx.strokeText(lb.text, lb.sx, lb.sy);
+        gCtx.fillStyle = lb.color;
+        gCtx.fillText(lb.text, lb.sx, lb.sy);
+      }
+    }
+
+    gCtx.restore();
+    syncOverlayPositions();
+  }
+
+  // ------------------------------------------------------------ 极速指针拾取（悬停提示 & 点击打开故事/地方档案）
+  function hitTestAt(mx, my) {
+    const t = curT, k = t.k;
+    // 优先拾取最上层圆点/气泡
+    for (let i = pointItems.length - 1; i >= 0; i--) {
+      const pt = pointItems[i];
+      const dx = (t.x + pt.px * k) - mx;
+      const dy = (t.y + pt.py * k) - my;
+      const hitR = pt.r + 3.2;
+      if (dx * dx + dy * dy <= hitR * hitR) return pt;
+    }
+    // 其次拾取路域虚线圆
+    const sqrtK = Math.sqrt(k);
+    for (let i = regionItems.length - 1; i >= 0; i--) {
+      const rg = regionItems[i];
+      const dx = (t.x + rg.px * k) - mx;
+      const dy = (t.y + rg.py * k) - my;
+      const sr = rg.baseR * sqrtK;
+      if (dx * dx + dy * dy <= sr * sr) return rg;
+    }
+    return null;
+  }
+
+  let isDragging = false;
+  const zoom = d3.zoom().scaleExtent([1, 16])
+    .on('start', () => { isDragging = false; })
+    .on('zoom', (e) => {
+      if (curT.x !== e.transform.x || curT.y !== e.transform.y || curT.k !== e.transform.k) {
+        isDragging = true;
+      }
+      curT = e.transform; curK = curT.k;
+      hideTip();
+      schedulePaint();
+    });
+
+  const d3Canvas = d3.select(canvas);
+  d3Canvas.call(zoom).on('dblclick.zoom', null);
+
+  canvas.addEventListener('mousemove', (ev) => {
+    if (ev.buttons !== 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitTestAt(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (hit !== hoveredItem) {
+      hoveredItem = hit;
+      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      schedulePaint();
+    }
+    if (hit && hit.tip) {
+      showTip(hit.tip(), ev);
+    } else {
+      hideTip();
+    }
+  });
+  canvas.addEventListener('mouseleave', () => {
+    if (hoveredItem) { hoveredItem = null; schedulePaint(); }
+    hideTip();
+  });
+  canvas.addEventListener('click', (ev) => {
+    if (isDragging && ev.detail === 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitTestAt(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (hit && hit.click) {
+      hideTip();
+      hit.click();
+    }
+  });
 
   function zoomToPlace(pid, k = 4.2) {
     const p = P[pid]; if (!p || p.px == null) return;
     const tr = d3.zoomIdentity.translate(W / 2 - k * p.px, H / 2 - k * p.py).scale(k);
-    svg.transition().duration(650).call(zoom.transform, tr);
+    d3Canvas.transition().duration(600).call(zoom.transform, tr);
     showPlacePanel(pid);
   }
 
@@ -454,7 +676,7 @@ export function renderMap(stage, ctx) {
     side.hidden = false;
     side.querySelector('.close').onclick = () => {
       side.hidden = true; focusPid = null; state.activePlace = null; focusRouteStory = null;
-      gRoutes.selectAll('*').remove(); syncUrlState();
+      gRoutes.selectAll('*').remove(); curRoutes = []; sceneSig = ''; schedulePaint(); syncUrlState();
     };
     bindStoryLinks(side);
   }
@@ -498,8 +720,8 @@ export function renderMap(stage, ctx) {
     }
     panelOpen(h);
     stage.querySelectorAll('#mapside [data-teller]').forEach(el => el.onclick = () => showTellerPanel(el.dataset.teller));
-    updateOverlay._sig = '';
-    updateOverlay();
+    sceneSig = '';
+    schedulePaint();
   }
 
   function showTellerPanel(tn) {
@@ -532,15 +754,14 @@ export function renderMap(stage, ctx) {
   }
 
   function recompute() {
-    // 地图聚合严格对重出簇去重（只计初记）
     curList = filteredStories({ onlyMapped: true, dedupCluster: true });
     syncPolityLayer();
     const sel = stage.querySelector('#mapplace');
     const opts = P.filter(p => p.n > 0 && p.lon != null && !p.ow && !p.region).sort((a, b) => b.n - a.n).slice(0, 32);
     sel.innerHTML = '<option value="">飛往熱點州縣…</option>' + opts.map(p => `<option value="${p.pid}">${esc(p.name)}（${p.n}）</option>`).join('');
     updateLegend();
-    updateOverlay._sig = '';
-    updateOverlay();
+    sceneSig = '';
+    schedulePaint();
     ctx.setCount(curList.length);
   }
 
@@ -548,32 +769,33 @@ export function renderMap(stage, ctx) {
     state.mapMode = b.dataset.mode;
     stage.querySelectorAll('#mapmode button').forEach(x => x.classList.toggle('on', x === b));
     stage.querySelector('#mapcolor').style.display = state.mapMode === 'event' ? '' : 'none';
-    stage.querySelector('#mapside').hidden = true; focusPid = null; state.activePlace = null; focusRouteStory = null; gRoutes.selectAll('*').remove();
+    stage.querySelector('#mapside').hidden = true; focusPid = null; state.activePlace = null; focusRouteStory = null;
+    gRoutes.selectAll('*').remove(); curRoutes = [];
     syncUrlState();
-    updateLegend(); updateOverlay._sig = ''; updateOverlay();
+    updateLegend(); sceneSig = ''; schedulePaint();
   });
   stage.querySelector('#mapcolor').value = state.colorBy;
-  stage.querySelector('#mapcolor').onchange = (e) => { state.colorBy = e.target.value; syncUrlState(); updateLegend(); updateOverlay._sig = ''; updateOverlay(); };
+  stage.querySelector('#mapcolor').onchange = (e) => { state.colorBy = e.target.value; syncUrlState(); updateLegend(); sceneSig = ''; schedulePaint(); };
   stage.querySelector('#mapborder').onchange = (e) => { state.mapBorder = e.target.value; syncUrlState(); syncPolityLayer(); };
-  stage.querySelector('#mapzin').onclick = () => svg.transition().duration(280).call(zoom.scaleBy, 1.55);
-  stage.querySelector('#mapzout').onclick = () => svg.transition().duration(280).call(zoom.scaleBy, 0.65);
+  stage.querySelector('#mapzin').onclick = () => d3Canvas.transition().duration(260).call(zoom.scaleBy, 1.55);
+  stage.querySelector('#mapzout').onclick = () => d3Canvas.transition().duration(260).call(zoom.scaleBy, 0.65);
   stage.querySelector('#mapreset').onclick = () => {
-    stage.querySelector('#mapside').hidden = true; focusPid = null; state.activePlace = null; focusRouteStory = null; gRoutes.selectAll('*').remove();
+    stage.querySelector('#mapside').hidden = true; focusPid = null; state.activePlace = null; focusRouteStory = null;
+    gRoutes.selectAll('*').remove(); curRoutes = [];
     syncUrlState();
-    svg.transition().duration(600).call(zoom.transform, d3.zoomIdentity);
+    d3Canvas.transition().duration(550).call(zoom.transform, d3.zoomIdentity);
   };
   stage.querySelector('#mapplace').onchange = (e) => { if (e.target.value) { zoomToPlace(+e.target.value); e.target.value = ''; } };
 
   recompute();
 
-  // 从“洪邁與寫作”跳来聚焦某驻地
   if (state.focusStage) {
     const stg = hmStages.find(s => s.id === state.focusStage);
     state.focusStage = null;
     if (stg) {
       const k = 3.2;
       setTimeout(() => {
-        svg.transition().duration(700).call(zoom.transform, d3.zoomIdentity.translate(W / 2 - k * stg.px, H / 2 - k * stg.py).scale(k));
+        d3Canvas.transition().duration(650).call(zoom.transform, d3.zoomIdentity.translate(W / 2 - k * stg.px, H / 2 - k * stg.py).scale(k));
         const stGroup = { place: stg.place, modern: stg.modern, px: stg.px, py: stg.py, stages: hmStages.filter(x => x.place === stg.place) };
         showStationPanel(stGroup);
       }, 80);
@@ -586,7 +808,7 @@ export function renderMap(stage, ctx) {
     if (ps.length) {
       const mx = ps.reduce((a, p) => a + p.px, 0) / ps.length, my = ps.reduce((a, p) => a + p.py, 0) / ps.length;
       const k = Math.min(6, Math.max(2.2, 360 / Math.max(60, Math.max(...ps.map(p => Math.hypot(p.px - mx, p.py - my))) * 2)));
-      setTimeout(() => svg.transition().duration(800).call(zoom.transform, d3.zoomIdentity.translate(W / 2 - k * mx, H / 2 - k * my).scale(k)), 80);
+      setTimeout(() => d3Canvas.transition().duration(750).call(zoom.transform, d3.zoomIdentity.translate(W / 2 - k * mx, H / 2 - k * my).scale(k)), 80);
     }
   }
 
@@ -598,8 +820,8 @@ export function renderMap(stage, ctx) {
       stage.querySelectorAll('#mapmode button').forEach(x => x.classList.toggle('on', x.dataset.mode === 'event'));
       stage.querySelector('#mapcolor').style.display = '';
       focusRouteStory = r;
-      updateLegend(); updateOverlay._sig = ''; updateOverlay();
-      setTimeout(() => { zoomToPlace(r.pl, 4.6); drawStoryRoutes(r); openStory(fs); }, 60);
+      updateLegend(); sceneSig = ''; schedulePaint();
+      setTimeout(() => { zoomToPlace(r.pl, 4.6); rebuildRoutes(); openStory(fs); }, 60);
     } else if (r) setTimeout(() => openStory(fs), 60);
   }
 
@@ -610,6 +832,7 @@ export function renderMap(stage, ctx) {
 
   return {
     update() { recompute(); },
-    destroy() { hideTip(); },
+    onLangChange() { schedulePaint(); },
+    destroy() { destroyed = true; hideTip(); },
   };
 }

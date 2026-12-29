@@ -58,6 +58,16 @@ button,select,input,textarea{font-family:inherit;color:inherit}
 #nav a.active::after{
   content:"";position:absolute;left:11px;right:11px;bottom:0;height:2.2px;background:var(--accent);border-radius:2px
 }
+.lang-switch{
+  display:inline-flex;border:1px solid var(--line-2);border-radius:5px;overflow:hidden;
+  background:var(--card);flex:0 0 auto;box-shadow:0 1px 3px rgba(60,40,20,.06);
+}
+.lang-switch button{
+  border:none;background:none;padding:4px 9px;font-size:12.5px;cursor:pointer;
+  color:var(--muted);font-family:var(--serif);line-height:1.3;transition:all .14s;
+}
+.lang-switch button:hover:not(.on){color:var(--accent);background:rgba(166,58,36,.07)}
+.lang-switch button.on{background:var(--accent);color:#fdf4e4;font-weight:700}
 
 /* ---------- 视图容器与筛选栏 ---------- */
 #view{flex:1 1 auto;position:relative;overflow:hidden;min-height:0;display:flex;flex-direction:column}
@@ -89,8 +99,9 @@ button,select,input,textarea{font-family:inherit;color:inherit}
 
 /* ---------- 舆图视图与动态飞线 ---------- */
 #mapwrap{position:absolute;inset:0;overflow:hidden}
-#mapsvg{width:100%;height:100%;display:block;cursor:grab;user-select:none;touch-action:none}
-#mapsvg:active{cursor:grabbing}
+#mapcanvas,#mapsvg{width:100%;height:100%;display:block;cursor:grab;user-select:none;touch-action:none}
+#mapcanvas:active,#mapsvg:active{cursor:grabbing}
+#mapoverlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
 .arc-flow{stroke-dasharray:6 4;animation:dashFlow 1.8s linear infinite}
 .route-flow{stroke-dasharray:7 4;animation:dashFlow 1.3s linear infinite}
 .hub-ring{transform-box:fill-box;transform-origin:center;animation:hubPulse 2.6s ease-in-out infinite;pointer-events:none}
@@ -442,14 +453,15 @@ mark.ev-inf{background:rgba(150,110,190,.25);box-shadow:0 1.5px 0 rgba(115,70,12
 }
 
 @media (max-width:768px){
-  /* 顶栏变为紧凑上下两行：首行品牌，次行横向丝滑滚动导航条 */
-  #topbar{flex-direction:column;align-items:stretch;gap:6px;padding:8px 12px 6px}
-  .brand{gap:9px}
+  /* 顶栏变为紧凑上下两行：首行品牌+简繁开关，次行横向丝滑滚动导航条 */
+  #topbar{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px 6px}
+  .brand{gap:9px;flex:1 1 auto;min-width:0}
   .brand-seal{width:26px;height:37px;padding:2px}
-  .brand-text h1{font-size:19px}
-  .brand-text p{font-size:10.5px;letter-spacing:.08em}
+  .brand-text h1{font-size:18.5px}
+  .brand-text p{font-size:10.5px;letter-spacing:.06em}
+  .lang-switch{order:2;margin-left:auto}
   #nav{
-    margin-left:0;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding-bottom:2px;
+    order:3;width:100%;margin-left:0;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding-bottom:2px;
     -webkit-overflow-scrolling:touch;scrollbar-width:none;
   }
   #nav::-webkit-scrollbar{display:none}

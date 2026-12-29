@@ -13,7 +13,7 @@ const PAGE_SIZE = 40;
 // ================================================================ 故事库
 export function renderStories(stage, ctx) {
   stage.innerHTML = `<div class="view-scroll">
-    <div class="page-head"><h2>故事庫</h2><div class="desc">《夷堅志》${DB.meta.stats.yjzMapped.toLocaleString()} 則與《容齋隨筆》五筆中的 ${DB.meta.stats.rzStories} 條宋代當世見聞，共 ${DB.meta.stats.stories.toLocaleString()} 則。支援繁簡與古籍異體字通搜（如搜「医药」「科举」「苏轼」「吕德卿」均可精準命中）；點擊任意一則打開故事卡。</div></div>
+    <div class="page-head"><h2>故事庫</h2></div>
     <div id="storylist"></div><div class="pager" id="storypager"></div>
     <div id="rznotes" style="margin-top:18px;font-size:12.5px;color:var(--muted)"></div>
   </div>`;
@@ -228,7 +228,7 @@ export function renderTours(stage) {
       <div class="stat"><b>${st.informant.toLocaleString()}</b><span>有明確講述歸因（${Math.round(st.informant / st.stories * 100)}%）</span></div>
       <div class="stat"><b>${st.tellers}</b><span>消歧後講述者</span></div>
       <div class="stat"><b>${st.personCbdb.toLocaleString()}</b><span>CBDB 錨定人物（含仕履 ${st.personCbdbPosts.toLocaleString()} 人）</span></div>
-      <div class="stat"><b>8 類</b><span>精簡均衡故事類型</span></div>
+      <div class="stat"><b>8 類</b><span>故事主題分類</span></div>
       <div class="stat"><b>${st.clusters} 簇</b><span>重出異文（內證定案 ${st.clustersInternal} 簇）</span></div>
     </div>
     <div class="page-head" style="margin-top:26px"><h2 style="font-size:26px">專題漫遊</h2><div class="desc">點選任一專題，即可將對應的時間、空間與類型篩選條件一併帶入輿圖或年表。</div></div>
@@ -284,7 +284,7 @@ export function renderPersons(stage) {
     const s = DB.meta.stats;
     const splitNames = new Set(DB.persons.filter(p => p.split).map(p => p.splitFrom)).size;
     stage.innerHTML = `<div class="view-scroll">
-      <div class="page-head" style="flex-direction:column;align-items:flex-start;gap:6px"><h2>人物庫</h2><div class="desc">跨篇消歧後的《夷堅志》《容齋隨筆》人物實體庫。字號、官稱、諡號已歸并正名，同名異人按上下文與年代校驗拆分，並關聯 CBDB 生卒、科第、任官履歷及《容齋隨筆》考論互文。支援繁簡異體檢索。</div></div>
+      <div class="page-head"><h2>人物庫</h2></div>
       <div class="statrow" style="max-width:1180px">
         <div class="stat"><b>${s.personEntities.toLocaleString()}</b><span>人物實體總數</span></div>
         <div class="stat"><b>${s.persons}</b><span>出現 ≥2 篇的核心人物</span></div>
@@ -418,7 +418,7 @@ export function renderAbout(stage) {
   const motifRows = DB.meta.motifs.map(m => `<tr><td><b style="color:${MOTIF_COLORS[m]}">${esc(m)}</b></td><td>${esc((DB.meta.motifDesc || {})[m] || '')}</td><td>${DB.stories.filter(r => (r.m || []).includes(m)).length} 則</td></tr>`).join('');
   stage.innerHTML = `<div class="view-scroll"><div class="about">
     <h2>方法與說明</h2>
-    <p class="lead">「洪邁與他的故事世界」以洪邁平生宦遊與五十餘年著述為主線，將《夷堅志》與《容齋隨筆》五筆整理成一個可按空間、三層年代區間與傳聞網絡漫遊的數位人文世界。本站的核心原則是：<b>每一項時空與歸因結論皆可回溯原文依據，並把不確定性誠實地畫成區間。</b></p>
+    <p class="lead">「洪邁與他的志異時代」以洪邁平生宦遊與五十餘年著述為主線，將《夷堅志》與《容齋隨筆》五筆整理成一個可按空間、三層年代區間與傳聞網絡漫遊的數位人文世界。本站的核心原則是：<b>每一項時空與歸因結論皆可回溯原文依據，並把不確定性誠實地畫成區間。</b></p>
 
     <h3>一、收錄範圍與一體兩面</h3>
     <table>
@@ -434,7 +434,7 @@ export function renderAbout(stage) {
       <li><b>第二層 · 間接考訂（${s.datedInferred.toLocaleString()} 則）：</b>原文雖無年號，但含明確歷史事件（靖康之難、偽齊、采石之戰等）、洪邁自述任所（「予守贛」「頃使金國」）或與 CBDB 任官任地精確吻合之仕履，據以考訂出事件區間，卡片均附原文線索與推理說明。</li>
       <li><b>第三層 · 生卒／成書約束區間（${s.datedBounded.toLocaleString()} 則）：</b>針對無具體事年、但含可考 CBDB 人物／講述者生卒科第或南宋政區置年（如「行在臨安府」≥1129、「隆興府」≥1163）的篇章，以客觀下限（TPQ）與各編成書序跋／人物卒年上限（TAQ）求出數學約束區間（僅保留跨度 ≤70 年之有效區間）。其餘 <b>${s.undated}</b> 則無從定錨者留於「年代不詳」，絕不強塞預設值。</li>
     </ol>
-    <p>年表頂部直方圖採用<b>「精確到年（實色柱）＋區間按跨度均攤概率密度（淺色疊柱）」</b>雙層繪法，消除傳統將區間全部堆入改元首年所造成的假峰值。</p>
+    <p>年表頂部直方圖採用<b>「精確到年（實色柱）＋區間按跨度均攤概率密度（淺色疊柱）」</b>雙層繪法。</p>
 
     <h3>三、歷史空間編碼與洪邁著述行迹</h3>
     <ul>
@@ -449,7 +449,7 @@ export function renderAbout(stage) {
       <li><b>從早兜底（僅 ${s.clusters - s.clustersInternal} 簇）：</b>僅在兩篇文字幾同且確無任何互指、紀年衝突或轉引內證時，方歸入成書較早之編。</li>
     </ol>
 
-    <h3>五、精簡後的八大故事類型</h3>
+    <h3>五、故事主題分類</h3>
     <table>
       <tr><th>類型</th><th>涵蓋範疇</th><th>涉及篇數</th></tr>
       ${motifRows}
@@ -459,8 +459,8 @@ export function renderAbout(stage) {
     <p>全庫共消歧出 <b>${s.personEntities.toLocaleString()}</b> 個人物實體（出現 ≥2 篇者 ${s.persons} 人），歸并 ${s.personAliasMerged} 個字號／官稱，拆分 ${s.personSplit} 個同名異人實體，並以中國歷代人物傳記資料庫（CBDB）錨定 <b>${s.personCbdb.toLocaleString()}</b> 人（含任官仕履 ${s.personCbdbPosts.toLocaleString()} 人），結合宋代詩文總集作者小傳交叉校驗年代。輿圖底圖採用 Natural Earth 公域自然地理與 CHGIS／Hartwell 歷史政區資料，前端基於本地 D3.js 構建，純靜態離線可用。</p>
 
     <h3>七、公開分享與學術共創</h3>
-    <p>全站視圖、篩選條件、地圖模式及任一故事卡均已同步至網址列，可直接複製連結分享同屏畫面；故事卡內亦支援一鍵生成帶二維碼之古籍豎版「故事籤」海報。若您在閱讀中發現某篇年代上下限可進一步收窄、某古地名或同名人物可補充考訂，歡迎點擊各故事卡與人物頁中的「指正／補充考據」，或直接由下方入口提交勘誤單。</p>
-    <div style="margin-top:10px"><button class="btn accent" id="aboutFeedback">提交考據指正／補充線索</button></div>
+    <p>全站視圖、篩選條件、地圖模式及任一故事卡均已同步至網址列，可直接複製連結分享同屏畫面；故事卡內亦支援一鍵生成帶二維碼之古籍豎版「故事籤」海報。若您在閱讀中發現某篇年代上下限可進一步收窄、某古地名或同名人物可補充考訂，歡迎點擊各故事卡與人物頁中的「指正／補充考據」，或直接由下方入口提交留言（無需註冊或登入帳號，站內一鍵直達）。如果您對本站有什麼新的創意，也歡迎留言。</p>
+    <div style="margin-top:10px"><button class="btn accent" id="aboutFeedback">✉ 提交留言／考據指正（免登入）</button></div>
   </div></div>`;
   const afb = stage.querySelector('#aboutFeedback');
   if (afb) afb.onclick = () => openFeedbackModal({ kind: 'site' });

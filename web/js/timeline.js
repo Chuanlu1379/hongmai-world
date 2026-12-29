@@ -86,7 +86,7 @@ export function renderTimeline(stage, ctx) {
     svg.append('rect').attr('x', 0).attr('y', 0).attr('width', W).attr('height', H).attr('fill', '#f6efdd').attr('rx', 8);
     svg.append('rect').attr('x', 12).attr('y', 26).attr('width', W - 24).attr('height', H - 40).attr('fill', 'none').attr('stroke', '#d9c9aa').attr('rx', 4);
 
-    // ---------- 诚实双层直方图：精确到年（深色实柱） + 区间按跨度均摊概率密度（浅色叠柱，彻底消除改元首年假峰值！） ----------
+    // ---------- 双层直方图：精确到年（深色实柱） + 区间按跨度均摊概率密度（浅色叠柱） ----------
     const histTop = 40, histH = 68;
     const exactCounts = new Map();
     const rangeDensity = new Map();
@@ -130,8 +130,6 @@ export function renderTimeline(stage, ctx) {
       .attr('width', bw).attr('height', d => histH * d.rd / maxC)
       .attr('fill', '#d5b075').attr('opacity', 0.65).attr('rx', 1)
       .on('mousemove', (e, d) => showTip(`<b>${d.y} 年</b><br>明確繫於本年：<b>${d.ex}</b> 則<br>區間均攤密度：+${d.rd.toFixed(1)} 則／年`, e)).on('mouseleave', hideTip);
-    svg.append('text').attr('x', x(domY0)).attr('y', histTop - 8).attr('font-size', 11).attr('fill', '#8a7963')
-      .text('每年故事密度（朱紅實柱＝精確到年；淺金疊柱＝區間按跨度均攤，避免改元首年假峰值）');
 
     // ---------- 年号带 ----------
     const eraY = 120;

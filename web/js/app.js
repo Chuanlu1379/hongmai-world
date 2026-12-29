@@ -2,8 +2,9 @@
 import {
   DB, publicSiteBase, state, defaultFilters, esc, openStory, closeDrawer, closeModal, hideTip,
   tourById, GROUPS, fetchStaticJSON, ensurePersons, ensureAllTexts,
-  setUrlSyncHandler, syncUrlState, updateDocTitle,
+  setUrlSyncHandler, syncUrlState, updateDocTitle, refreshDocTitle,
 } from './core.js';
+import { initZhConv, installDomZhObserver, getLang, setLang, onLangChange } from './zhconv.js';
 import { renderMap } from './map.js';
 import { renderTimeline } from './timeline.js';
 import { renderWriting } from './writing.js';
@@ -354,9 +355,10 @@ function onFilterChange() {
 // ================================================================ 首屏轻量启动 + 后台静默预载
 async function boot() {
   try {
-    const [meta, charNorm, stories, places, tellers, clusters, timeline, tours, writing, geoArr] = await Promise.all([
+    const [meta, charNorm, zhDict, stories, places, tellers, clusters, timeline, tours, writing, geoArr] = await Promise.all([
       fetchStaticJSON('data/meta.json'),
       fetchStaticJSON('data/char_norm.json'),
+      fetchStaticJSON('data/zh_conv.json'),
       fetchStaticJSON('data/stories_index.json'),
       fetchStaticJSON('data/places.json'),
       fetchStaticJSON('data/tellers.json'),
@@ -366,11 +368,31 @@ async function boot() {
       fetchStaticJSON('data/writing.json'),
       Promise.all(['land', 'rivers', 'lakes', 'song', 'jin', 'xixia'].map(n => fetchStaticJSON(`data/geo/${n}.json`))),
     ]);
+    initZhConv(zhDict);
     Object.assign(DB, { meta, charNorm, stories, places, tellers, clusters, timeline, tours, writing });
     DB.placeById = places;
     DB.byId = new Map(stories.map(s => [s.id, s]));
     DB.clusterById = new Map(clusters.map(c => [c.cid, c]));
     DB.geo = { land: geoArr[0], rivers: geoArr[1], lakes: geoArr[2], song: geoArr[3], jin: geoArr[4], xixia: geoArr[5], songLiao: null };
+
+    const langSw = document.getElementById('langSwitch');
+    const syncLangBtns = () => {
+      if (!langSw) return;
+      const cur = getLang();
+      langSw.querySelectorAll('button[data-lang]').forEach(b => b.classList.toggle('on', b.dataset.lang === cur));
+    };
+    if (langSw) {
+      syncLangBtns();
+      langSw.querySelectorAll('button[data-lang]').forEach(b => {
+        b.onclick = () => setLang(b.dataset.lang);
+      });
+    }
+    installDomZhObserver(document.getElementById('app'));
+    onLangChange(() => {
+      syncLangBtns();
+      refreshDocTitle();
+      if (currentView && currentView.onLangChange) currentView.onLangChange();
+    });
 
     document.getElementById('loading').classList.add('hidden');
     if (!location.hash) location.hash = '#/tours';

@@ -1,6 +1,6 @@
-// feedback.js — 无后端「学术指正／补充考据」模块：自动带入当前故事或人物字段，支持一键复制结构化 Markdown 勘误单或跳转 GitHub Issue
+// feedback.js — 站内免登录直投留言与考据指正模块：读者无需 GitHub 账号，直接在网页提交，通过 Cloudflare Pages Function 自动写入站长 GitHub Issues
 import {
-  DB, SITE_CONFIG, publicSiteBase, esc, timeText, timeTierLabel, showModal, closeModal,
+  DB, publicSiteBase, esc, timeText, timeTierLabel, showModal, closeModal,
 } from './core.js';
 
 const STORY_CATEGORIES = [
@@ -9,7 +9,8 @@ const STORY_CATEGORIES = [
   '人物消歧／CBDB 仕履對齊',
   '講述歸因／重出異文內證',
   '原文標點／文字校訂',
-  '其他學術建議',
+  '網站新創意／功能建議',
+  '其他留言',
 ];
 
 const PERSON_CATEGORIES = [
@@ -17,17 +18,25 @@ const PERSON_CATEGORIES = [
   'CBDB 人物錨定／生卒仕履補充',
   '與《容齋隨筆》互文線索補充',
   '人物小傳／朝代身分修正',
-  '其他學術建議',
+  '網站新創意／功能建議',
+  '其他留言',
+];
+
+const SITE_CATEGORIES = [
+  '網站新創意／功能與視覺建議',
+  '年代／地名／人物考據指正',
+  '重出異文／原文文字校訂',
+  '其他留言與交流',
 ];
 
 export function openFeedbackModal(opts = {}) {
   const kind = opts.kind || 'story';
   const rec = opts.record || null;
 
-  let targetLabel = '全站通用建議';
+  let targetLabel = '全站通用留言與創意建議';
   let recordId = 'SITE';
   let currentSummaryLines = [];
-  let pageUrl = location.href;
+  let pageUrl = `${publicSiteBase()}/${location.hash || '#/about'}`;
 
   if (kind === 'story' && rec) {
     const pl = (rec.pl != null && rec.pl >= 0) ? DB.placeById[rec.pl] : null;
@@ -51,42 +60,42 @@ export function openFeedbackModal(opts = {}) {
       `CBDB 對齊：${c ? `CBDB #${c.id}（${c.b || '?'}–${c.d || '?'}，籍貫 ${(c.addr || []).join('/') || '未詳'}）` : '尚未綁定 CBDB'}`,
       `涉及篇數：${rec.n} 篇`,
     ];
-  } else {
-    currentSummaryLines = [
-      `當前頁面：${location.hash || '#/about'}`,
-    ];
   }
 
-  const cats = kind === 'person' ? PERSON_CATEGORIES : STORY_CATEGORIES;
-  const repoConfigured = !!(SITE_CONFIG.githubRepo && SITE_CONFIG.githubRepo.includes('/'));
+  const cats = kind === 'person' ? PERSON_CATEGORIES : (kind === 'site' ? SITE_CATEGORIES : STORY_CATEGORIES);
+  const modalTitle = kind === 'site' ? '讀者留言 · 網站新創意與考據指正' : '考據指正／補充線索留言';
+  const placeholderTxt = kind === 'site'
+    ? '歡迎寫下您對本站的新創意、交互建議，或任何文史考據線索……'
+    : '例如：據文中某官職任期或地方志記載，本篇事件年代可收窄至乾道四至六年間（1168–1170）；或某地名應定位於今某省某縣……';
 
   showModal(`
     <button class="mclose" title="關閉">×</button>
-    <h3>學術指正／補充考據線索</h3>
+    <h3>${esc(modalTitle)}</h3>
     <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
-      本站為純靜態公開學術項目，歡迎方家就年代上下限、歷史地名定位、人物消歧或重出內證賜教。系統已自動帶入當前條目欄位：
+      無需註冊或登入任何帳號，填寫後點擊「直接提交留言」即可送達站長後台。
     </div>
     <div class="fb-form">
-      <div class="fb-summary">${currentSummaryLines.map(ln => `<div>${esc(ln)}</div>`).join('')}</div>
+      ${currentSummaryLines.length ? `<div class="fb-summary">${currentSummaryLines.map(ln => `<div>${esc(ln)}</div>`).join('')}</div>` : ''}
+      <input type="text" id="fbHp" autocomplete="off" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;opacity:0;height:0;width:0">
       <div>
-        <label for="fbCat">指正或補充類別</label>
+        <label for="fbCat">留言或指正類別</label>
         <select id="fbCat">${cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>
       </div>
       <div>
-        <label for="fbDetail">建議修訂內容（必填）</label>
-        <textarea id="fbDetail" placeholder="例如：據文中某官職任期或地方志記載，本篇事件年代可收窄至乾道四至六年間（1168–1170）；或某地名應定位於今某省某縣……"></textarea>
+        <label for="fbDetail">留言或建議內容（必填）</label>
+        <textarea id="fbDetail" placeholder="${esc(placeholderTxt)}"></textarea>
       </div>
       <div>
-        <label for="fbSource">文獻依據／史料出處（選填，推薦附卷次或內證原句）</label>
-        <input id="fbSource" type="text" placeholder="例如：《宋史》卷… ／ 《景定建康志》卷… ／ CBDB 任官紀錄 ／ 本書某卷互見內證">
+        <label for="fbSource">文獻依據／參考出處（選填，考據指正推薦附上）</label>
+        <input id="fbSource" type="text" placeholder="例如：《宋史》卷… ／ 《景定建康志》 ／ 本書互見內證（創意留言可留空）">
       </div>
       <div>
-        <label for="fbAuthor">署名或聯絡方式（選填，便於修訂致謝）</label>
-        <input id="fbAuthor" type="text" placeholder="您的稱呼、學術機構或郵箱／GitHub ID（可留空）">
+        <label for="fbAuthor">您的稱呼或聯絡方式（選填，便於致謝或回覆）</label>
+        <input id="fbAuthor" type="text" placeholder="稱呼、機構或郵箱（可匿名留空）">
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">
-        <button class="btn accent" id="fbCopyMd">📋 一鍵複製結構化勘誤單</button>
-        <button class="btn ${repoConfigured ? '' : 'ghost'}" id="fbGithub">↗ 跳轉 GitHub Issue 提交</button>
+        <button class="btn accent" id="fbSubmitDirect">✉ 直接提交留言</button>
+        <button class="btn ghost" id="fbCopyMd">📋 複製內容備份</button>
       </div>
       <div id="fbMsg" style="font-size:12.5px;color:var(--teal);min-height:18px;line-height:1.6"></div>
     </div>
@@ -98,66 +107,105 @@ export function openFeedbackModal(opts = {}) {
   const detailEl = modal.querySelector('#fbDetail');
   const srcEl = modal.querySelector('#fbSource');
   const authorEl = modal.querySelector('#fbAuthor');
+  const hpEl = modal.querySelector('#fbHp');
+  const submitBtn = modal.querySelector('#fbSubmitDirect');
   const msgEl = modal.querySelector('#fbMsg');
 
   function buildMarkdown() {
     const cat = catEl.value;
-    const detail = detailEl.value.trim() || '（待填寫具體修訂意見）';
+    const detail = detailEl.value.trim() || '（待填寫具體內容）';
     const src = srcEl.value.trim() || '（未附外部文獻）';
     const author = authorEl.value.trim() || '匿名讀者';
     return [
-      `### 【洪邁與他的故事世界】考據指正單 — ${targetLabel}`,
+      `### 【洪邁與他的志異時代】讀者留言 — ${targetLabel}`,
       `- **條目編號**：\`${recordId}\``,
-      `- **修訂類別**：${cat}`,
+      `- **類別**：${cat}`,
       `- **直達連結**：${pageUrl}`,
-      `- **回饋署名**：${author}`,
+      `- **讀者署名**：${author}`,
       '',
-      '#### 當前站內紀錄',
-      ...currentSummaryLines.map(x => `> ${x}`),
-      '',
-      '#### 建議修訂內容',
+      ...(currentSummaryLines.length ? ['#### 關聯站內紀錄', ...currentSummaryLines.map(x => `> ${x}`), ''] : []),
+      '#### 留言／建議內容',
       detail,
       '',
-      '#### 文獻與內證依據',
+      '#### 文獻依據',
       src,
     ].join('\n');
   }
 
-  modal.querySelector('#fbCopyMd').onclick = async () => {
-    if (!detailEl.value.trim()) {
+  submitBtn.onclick = async () => {
+    const detail = detailEl.value.trim();
+    if (!detail) {
       msgEl.style.color = 'var(--accent)';
-      msgEl.textContent = '請先在「建議修訂內容」欄填寫您的考據意見，再複製勘誤單。';
+      msgEl.textContent = '請先填寫「留言或建議內容」再點擊提交。';
       detailEl.focus();
       return;
     }
-    const md = buildMarkdown();
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(md);
-      msgEl.style.color = 'var(--teal)';
-      msgEl.textContent = '✓ 已複製結構化 Markdown 勘誤單！可直接貼上發送給作者或在社群／GitHub 貼出。';
+
+    submitBtn.disabled = true;
+    const origText = submitBtn.textContent;
+    submitBtn.textContent = '正在提交……';
+    msgEl.style.color = 'var(--muted)';
+    msgEl.textContent = '正在傳送留言……';
+
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind,
+          recordId,
+          targetLabel,
+          category: catEl.value,
+          detail,
+          source: srcEl.value.trim(),
+          author: authorEl.value.trim(),
+          pageUrl,
+          summaryLines: currentSummaryLines,
+          website: hpEl.value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        msgEl.style.color = 'var(--teal)';
+        msgEl.textContent = data.issueNumber
+          ? `✓ 提交成功！感謝您的留言（已收錄為第 #${data.issueNumber} 號反饋）。`
+          : '✓ 提交成功！感謝您的寶貴留言。';
+        detailEl.value = '';
+        srcEl.value = '';
+      } else {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(buildMarkdown());
+        }
+        msgEl.style.color = 'var(--accent)';
+        if (data.code === 'TOKEN_NOT_CONFIGURED') {
+          msgEl.textContent = '站內直投接口尚未激活（站長在 Cloudflare 配置 GITHUB_TOKEN 後即生效）；已自動將您的留言複製到剪貼簿以免遺失。';
+        } else {
+          msgEl.textContent = `當前為本機離線環境或接口暫不可用（${data.error || res.status}），已自動將您的留言複製到剪貼簿。`;
+        }
+      }
+    } catch {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(buildMarkdown());
+      }
+      msgEl.style.color = 'var(--accent)';
+      msgEl.textContent = '當前處於離線預覽環境，已自動將您的結構化留言複製到剪貼簿。';
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = origText;
     }
   };
 
-  modal.querySelector('#fbGithub').onclick = async () => {
+  modal.querySelector('#fbCopyMd').onclick = async () => {
     if (!detailEl.value.trim()) {
       msgEl.style.color = 'var(--accent)';
-      msgEl.textContent = '請先填寫「建議修訂內容」，以便自動預填至 GitHub Issue。';
+      msgEl.textContent = '請先填寫留言內容再複製。';
       detailEl.focus();
       return;
     }
-    const md = buildMarkdown();
-    if (repoConfigured) {
-      const title = `[考據指正] ${recordId} ${catEl.value}：${targetLabel}`;
-      const issueUrl = `https://github.com/${SITE_CONFIG.githubRepo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(md)}`;
-      window.open(issueUrl, '_blank', 'noopener,noreferrer');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(buildMarkdown());
       msgEl.style.color = 'var(--teal)';
-      msgEl.textContent = '✓ 已在新分頁打開預填好的 GitHub Issue 提交頁。';
-    } else {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(md);
-      }
-      msgEl.style.color = 'var(--ink-2)';
-      msgEl.textContent = '✓ 已先為您複製結構化勘誤單！（提示：站長將項目推送至 GitHub 後，在 web/js/core.js 的 SITE_CONFIG.githubRepo 填入 "帳號/倉庫名" 即可直連 Issue 頁。）';
+      msgEl.textContent = '✓ 已複製留言內容至剪貼簿。';
     }
   };
 }

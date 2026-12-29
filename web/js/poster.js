@@ -1,7 +1,7 @@
 // poster.js — 宋刻书卷风竖版「故事签」高清 PNG 海报生成（含纯前端零依赖 ISO/IEC 18004 二维码编码器与个人朱砂花押钤印）
 import {
   DB, SITE_CONFIG, publicSiteBase, collectColor, MOTIF_COLORS, bookYearOf, timeText, timeTierLabel,
-  esc, showModal, ensureStoryText,
+  esc, showModal, ensureStoryText, zh,
 } from './core.js';
 
 // ================================================================ 1. 纯前端 ISO/IEC 18004 QR Code 编码器（Byte 模式，ECC Level L，支持 V1–V6 达 134 字节）
@@ -309,6 +309,7 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 function wrapLines(ctx, text, maxW, maxLines = 99) {
+  text = /^https?:\/\//i.test(text) ? String(text) : zh(String(text || ''));
   const lines = [];
   let cur = '';
   for (let i = 0; i < text.length; i++) {
@@ -367,6 +368,11 @@ async function drawStoryPosterCanvas(r, shareUrl) {
 
   const kaiFont = '"Kaiti TC","Kaiti SC","STKaiti","KaiTi","楷体","Noto Serif TC",serif';
   const serifFont = '"Noto Serif TC","Noto Serif SC","Songti SC","STSong","SimSun","宋体",serif';
+  const origFillText = ctx.fillText.bind(ctx);
+  const convTxt = (s) => (/^https?:\/\//i.test(s) ? String(s) : zh(String(s)));
+  ctx.fillText = (txt, x, y, maxW) => (maxW !== undefined ? origFillText(convTxt(txt), x, y, maxW) : origFillText(convTxt(txt), x, y));
+  const origMeasureText = ctx.measureText.bind(ctx);
+  ctx.measureText = (txt) => origMeasureText(convTxt(txt));
 
   // 1. 宣纸温润底纹
   const grad = ctx.createLinearGradient(0, 0, W, H);
@@ -400,7 +406,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
 
   ctx.font = `700 15px ${kaiFont}`;
   ctx.fillStyle = '#7a6045';
-  ctx.fillText('洪邁與他的故事世界 ︱ 筆記故事籤', padX + 24, 75);
+  ctx.fillText('洪邁與他的志異時代 ︱ 筆記故事籤', padX + 24, 75);
 
   const colStr = r.b === 'rz' ? `${r.c} · ${r.j}` : `夷堅志 · ${r.c}${r.ec && r.ec !== r.c ? '（初記歸' + r.ec + '）' : ''} · ${r.j}`;
   ctx.font = `14px ${serifFont}`;
@@ -635,7 +641,7 @@ async function drawStoryPosterCanvas(r, shareUrl) {
   const footMaxW = qrX - padX - 22;
   ctx.font = `700 20px ${kaiFont}`;
   ctx.fillStyle = '#2b1e15';
-  ctx.fillText('洪邁與他的故事世界', padX, footerY + 42);
+  ctx.fillText('洪邁與他的志異時代', padX, footerY + 42);
   ctx.font = `14px ${serifFont}`;
   ctx.fillStyle = '#6c5844';
   ctx.fillText('掃碼在宋代歷史輿圖與三層年表中定位本篇，', padX, footerY + 70);
