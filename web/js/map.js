@@ -63,7 +63,7 @@ export function renderMap(stage, ctx) {
   const overlaySvg = d3.select(stage.querySelector('#mapoverlay'));
 
   const W = wrap.clientWidth || 1200, H = wrap.clientHeight || 700;
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
 

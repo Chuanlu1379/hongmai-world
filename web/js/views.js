@@ -208,8 +208,8 @@ export function renderTours(stage) {
   stage.innerHTML = `<div class="view-scroll">
     <div class="hero">
       <div>
-        <div class="sub">洪邁平生宦遊與著述 · 三層時空錨定 · 一條條傳聞鏈</div>
-        <h2>把洪邁的筆記攤開成<br>一張可走的世界輿圖</h2>
+        <div class="sub">洪邁《夷堅乙志序》 · 平生宦遊與五十餘年著述</div>
+        <h2 style="font-size:38px;letter-spacing:.07em">「遠不過一甲子，耳目相接，<br>皆表表有據依者。」</h2>
         <p>五十二年間，洪邁從行在臨安、閩泮福州、北使燕京，一路寫到贛州、建寧、當塗、婺州、會稽與故里鄱陽，留下《夷堅志》與《容齋隨筆》五筆。每一則故事背後，既有<b>事件發生的時空</b>，也有<b>誰在何處講給洪邁、何時編入哪一集</b>的寫作軌跡。</p>
         <div class="hact">
           <a class="btn" href="#/writing">洪邁與寫作主線</a>
