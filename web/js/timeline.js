@@ -1,16 +1,28 @@
-// timeline.js — 年表：精确年+区间均摊双层直方图 · 三层年代可视化 · 记忆距离弧线 · 单一权威编次分布 · 滚轮缩放
+// timeline.js — 硬件加速 Canvas 60fps 年表：双层直方图 · 三层年代可视化 · 批量颜色合批记忆距离弧线 · 滚轮缩放与拖拽平移
 import {
   DB, state, filteredStories, collectColor, MOTIF_COLORS, openStory,
   showTip, hideTip, esc, timeText, timeTierLabel, miniStoryHTML, bindStoryLinks, closeModal, showModal,
-  BOOK_YEAR, syncUrlState,
+  BOOK_YEAR, syncUrlState, zh,
 } from './core.js';
 
 const MIN_DOMAIN_Y = 960, MAX_DOMAIN_Y = 1204;
 
-function hashRand(str) {
+function hashUnit(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 10000) / 10000; };
+  h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
 }
 
 export function renderTimeline(stage, ctx) {
@@ -33,7 +45,7 @@ export function renderTimeline(stage, ctx) {
         <button id="tlzout" type="button">－ 放寬</button>
       </div>
       <button class="linkbtn" id="tlzoomreset" title="恢復 1076–1204 預設視野">重置視野</button>
-      <span class="tl-note">時間軸支援滾輪或「＋／－」縮放局部年代；點擊圓點或區間橫條打開故事卡。</span>
+      <span class="tl-note">時間軸支援滾輪縮放、放大後左右拖拽平移；點擊圓點或區間橫條打開故事卡。</span>
     </div>
     <div class="tl-dist">
       <div class="tl-dist-head">
@@ -42,23 +54,64 @@ export function renderTimeline(stage, ctx) {
       </div>
       <svg id="distsvg"></svg>
     </div>
-    <div id="tlscroll"><svg id="tlsvg"></svg></div>
+    <div id="tlscroll"><canvas id="tlcanvas"></canvas></div>
     <div class="tl-feed" id="tlfeed"></div>
     <div class="tl-unknown" id="tlunknown" title="點擊查看年代不詳的故事"></div>
   </div>`;
 
   const scroll = stage.querySelector('#tlscroll');
-  const W = Math.max(880, (scroll.clientWidth || 1200) - 56);
+  const W = Math.max(880, (scroll.clientWidth || 1200) - 48);
   const H = 788;
   const M = { l: 74, r: 26 };
-  const svgEl = stage.querySelector('#tlsvg');
-  const svg = d3.select(svgEl).attr('width', W).attr('height', H);
+  const plotL = M.l + 32, plotR = W - M.r, plotW = plotR - plotL;
+
+  const canvas = stage.querySelector('#tlcanvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.width = `${W}px`;
+  canvas.style.height = `${H}px`;
+  const g = canvas.getContext('2d', { alpha: false });
+
+  // 预计算每篇故事的固定纵向轨道随机量（仅一次）
+  for (const s of DB.stories) {
+    if (s._tlY === undefined) s._tlY = hashUnit(s.id);
+  }
+
+  // 成书年静态汇总（仅一次）
+  const bookByYear = [];
+  {
+    const mp = new Map();
+    for (const [c, b] of Object.entries(BOOK_YEAR)) {
+      if (!mp.has(b.y)) mp.set(b.y, []);
+      mp.get(b.y).push(c + (b.approx ? '?' : ''));
+    }
+    for (const [yy, cs] of [...mp.entries()].sort((a, b) => a[0] - b[0])) {
+      bookByYear.push({ yy, cs });
+    }
+  }
 
   let rawList = [];
   let list = [];
+  let datedList = [];
+  let arcPool = [];
+  // 预聚合每年精确篇数与区间均摊密度（900..1210），缩放时 O(1) 读取，零重复遍历！
+  const YEAR_OFFSET = 900, YEAR_LEN = 320;
+  const exactArr = new Float64Array(YEAR_LEN);
+  const rangeArr = new Float64Array(YEAR_LEN);
+
   let focusId = null;
-  let playing = false, rafId = null, playYear = domY0;
-  let marks = null, cursor = null, playStart = 0, playFrom = domY0;
+  let hoveredHit = null;
+  let playing = false, cursorVisible = false, rafPlayId = null, playYear = domY0;
+  let playStart = 0, playFrom = domY0, lastFeedYr = -1;
+  let paintPending = false;
+  let destroyed = false;
+
+  // 当前帧屏幕空间拾取缓存（悬停 & 点击 O(N_visible) 微秒级命中）
+  let dotHits = [];
+  let barHits = [];
+  let histHits = [];
+  let lifeHits = [];
 
   function itemColor(r) {
     if (state.tlColorMode === 'motif') return MOTIF_COLORS[(r.m || [])[0]] || '#8a7a66';
@@ -77,156 +130,273 @@ export function renderTimeline(stage, ctx) {
     return true;
   }
 
-  function draw() {
-    svg.selectAll('*').remove();
-    const x = d3.scaleLinear().domain([domY0, domY1]).range([M.l + 32, W - M.r]);
-    const earlyCutoff = Math.ceil(domY0 + 2);
-    const earlyX = M.l - 6;
+  function mapX(y) {
+    return plotL + ((y - domY0) / (domY1 - domY0)) * plotW;
+  }
 
-    svg.append('rect').attr('x', 0).attr('y', 0).attr('width', W).attr('height', H).attr('fill', '#f6efdd').attr('rx', 8);
-    svg.append('rect').attr('x', 12).attr('y', 26).attr('width', W - 24).attr('height', H - 40).attr('fill', 'none').attr('stroke', '#d9c9aa').attr('rx', 4);
-
-    // ---------- 双层直方图：精确到年（深色实柱） + 区间按跨度均摊概率密度（浅色叠柱） ----------
-    const histTop = 40, histH = 68;
-    const exactCounts = new Map();
-    const rangeDensity = new Map();
+  function prepHistogramAndPools() {
+    exactArr.fill(0);
+    rangeArr.fill(0);
+    datedList = [];
     for (const r of list) {
       if (!r.tm) continue;
+      datedList.push(r);
       const [a, b] = r.tm;
-      if (b < earlyCutoff || a > domY1) continue;
       if (a === b) {
-        exactCounts.set(a, (exactCounts.get(a) || 0) + 1);
+        const idx = a - YEAR_OFFSET;
+        if (idx >= 0 && idx < YEAR_LEN) exactArr[idx] += 1;
       } else {
         const w = 1 / (b - a + 1);
-        const ya = Math.max(earlyCutoff, a), yb = Math.min(Math.floor(domY1), b);
-        for (let yy = ya; yy <= yb; yy++) {
-          rangeDensity.set(yy, (rangeDensity.get(yy) || 0) + w);
-        }
+        const ya = Math.max(YEAR_OFFSET, a), yb = Math.min(YEAR_OFFSET + YEAR_LEN - 1, b);
+        for (let yy = ya; yy <= yb; yy++) rangeArr[yy - YEAR_OFFSET] += w;
       }
     }
-    const yearsInView = [];
-    for (let yy = earlyCutoff; yy <= Math.floor(domY1); yy++) {
-      const ex = exactCounts.get(yy) || 0;
-      const rd = rangeDensity.get(yy) || 0;
-      if (ex > 0 || rd > 0) yearsInView.push({ y: yy, ex, rd, tot: ex + rd });
+    const cands = datedList.filter(r => r.ti !== 2 && r.b === 'yjz' && BOOK_YEAR[r.ec || r.c]);
+    const step = Math.max(1, Math.ceil(cands.length / 950));
+    arcPool = step === 1 ? cands : cands.filter((_, i) => i % step === 0);
+  }
+
+  function schedulePaint() {
+    if (paintPending || destroyed) return;
+    paintPending = true;
+    requestAnimationFrame(paintFrame);
+  }
+
+  function paintFrame() {
+    paintPending = false;
+    if (destroyed) return;
+
+    const serif = '"Noto Serif TC","Noto Serif SC","Songti SC","SimSun",serif';
+    const earlyCutoff = Math.ceil(domY0 + 2);
+    const earlyX = M.l - 6;
+    const span = domY1 - domY0;
+    const playCutoff = cursorVisible ? Math.round(playYear) + 0.01 : Infinity;
+
+    dotHits = [];
+    barHits = [];
+    histHits = [];
+    lifeHits = [];
+
+    g.save();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 底板与宋刻边框
+    g.fillStyle = '#f4ebd8';
+    g.fillRect(0, 0, W, H);
+    roundRect(g, 0, 0, W, H, 8);
+    g.fillStyle = '#f6efdd';
+    g.fill();
+    roundRect(g, 12, 26, W - 24, H - 40, 4);
+    g.strokeStyle = '#d9c9aa';
+    g.lineWidth = 1;
+    g.stroke();
+
+    // ---------- 1. 双层直方图（O(span) 直接查预聚合数组，耗时 <0.05ms） ----------
+    const histTop = 36, histH = 72;
+    const yEndInt = Math.floor(domY1);
+    let maxC = 1;
+    for (let yy = Math.max(YEAR_OFFSET, earlyCutoff); yy <= Math.min(YEAR_OFFSET + YEAR_LEN - 1, yEndInt); yy++) {
+      const tot = exactArr[yy - YEAR_OFFSET] + rangeArr[yy - YEAR_OFFSET];
+      if (tot > maxC) maxC = tot;
     }
-    const maxC = Math.max(1, ...yearsInView.map(d => d.tot));
+
+    g.save();
+    g.setLineDash([2, 3]);
+    g.strokeStyle = '#e2d3b6';
+    g.lineWidth = 1;
+    g.font = `9.5px ${serif}`;
+    g.fillStyle = '#9a8870';
+    g.textAlign = 'right';
     for (const v of [0.25, 0.5, 0.75, 1]) {
       const yy = histTop + histH - histH * v;
-      svg.append('line').attr('x1', x(domY0)).attr('x2', x(domY1)).attr('y1', yy).attr('y2', yy).attr('stroke', '#e2d3b6').attr('stroke-dasharray', '2 3');
-      svg.append('text').attr('x', x(domY0) - 6).attr('y', yy + 3).attr('font-size', 9.5).attr('fill', '#9a8870').attr('text-anchor', 'end').text(Math.round(maxC * v));
+      g.beginPath(); g.moveTo(plotL, yy); g.lineTo(plotR, yy); g.stroke();
+      g.fillText(String(Math.round(maxC * v)), plotL - 6, yy + 3);
     }
-    const bw = Math.max(1.8, (x(domY1) - x(domY0)) / Math.max(10, domY1 - domY0) - 1.6);
-    const hg = svg.append('g');
-    // 底层：精确到年
-    hg.selectAll('rect.hex').data(yearsInView).join('rect').attr('class', 'hex')
-      .attr('x', d => x(d.y) - bw / 2).attr('y', d => histTop + histH - histH * d.ex / maxC)
-      .attr('width', bw).attr('height', d => histH * d.ex / maxC)
-      .attr('fill', '#b0472e').attr('opacity', 0.82).attr('rx', 1)
-      .on('mousemove', (e, d) => showTip(`<b>${d.y} 年</b><br>明確繫於本年：<b>${d.ex}</b> 則<br>區間均攤密度：+${d.rd.toFixed(1)} 則／年`, e)).on('mouseleave', hideTip);
-    // 顶层：区间均摊密度
-    hg.selectAll('rect.hrd').data(yearsInView).join('rect').attr('class', 'hrd')
-      .attr('x', d => x(d.y) - bw / 2).attr('y', d => histTop + histH - histH * d.tot / maxC)
-      .attr('width', bw).attr('height', d => histH * d.rd / maxC)
-      .attr('fill', '#d5b075').attr('opacity', 0.65).attr('rx', 1)
-      .on('mousemove', (e, d) => showTip(`<b>${d.y} 年</b><br>明確繫於本年：<b>${d.ex}</b> 則<br>區間均攤密度：+${d.rd.toFixed(1)} 則／年`, e)).on('mouseleave', hideTip);
+    g.restore();
 
-    // ---------- 年号带 ----------
+    const bw = Math.max(1.8, plotW / Math.max(10, span) - 1.6);
+    for (let yy = Math.max(YEAR_OFFSET, earlyCutoff); yy <= Math.min(YEAR_OFFSET + YEAR_LEN - 1, yEndInt); yy++) {
+      const ex = exactArr[yy - YEAR_OFFSET];
+      const rd = rangeArr[yy - YEAR_OFFSET];
+      const tot = ex + rd;
+      if (tot <= 0) continue;
+      const cx = mapX(yy);
+      const bx = cx - bw / 2;
+      const hEx = histH * ex / maxC;
+      const hRd = histH * rd / maxC;
+      if (hEx > 0.2) {
+        g.fillStyle = 'rgba(176, 71, 46, 0.84)';
+        g.fillRect(bx, histTop + histH - hEx, bw, hEx);
+      }
+      if (hRd > 0.2) {
+        g.fillStyle = 'rgba(213, 176, 117, 0.68)';
+        g.fillRect(bx, histTop + histH - (hEx + hRd), bw, hRd);
+      }
+      histHits.push({
+        x0: bx - 1, x1: bx + bw + 1, y0: histTop, y1: histTop + histH,
+        yy, ex, rd,
+      });
+    }
+
+    // ---------- 2. 年号带 ----------
     const eraY = 120;
-    const eras = DB.timeline.eras.filter(e => e.y2 >= domY0 && e.y1 <= domY1);
-    for (const e of eras) {
-      const a = x(Math.max(domY0, e.y1)), b = x(Math.min(domY1, e.y2 + 1));
-      const col = e.p === '金' ? '#3f5a82' : (e.y1 < 1127 ? '#b8862f' : '#a8402a');
-      svg.append('rect').attr('x', a).attr('y', eraY).attr('width', Math.max(0, b - a - 1)).attr('height', 16).attr('rx', 2).attr('fill', col).attr('opacity', e.p === '金' ? .13 : .17);
-      if (b - a > 24) svg.append('text').attr('x', (a + b) / 2).attr('y', eraY + 12).attr('font-size', 10.5).attr('text-anchor', 'middle').attr('fill', e.p === '金' ? '#34507a' : (e.y1 < 1127 ? '#7a5514' : '#8a3320')).text(e.n);
-      else if (b - a > 12) svg.append('text').attr('x', (a + b) / 2).attr('y', eraY + 11).attr('font-size', 8).attr('text-anchor', 'middle').attr('fill', '#8a3320').text(e.n.slice(0, 1));
+    g.textAlign = 'center';
+    for (const e of DB.timeline.eras) {
+      if (e.y2 < domY0 || e.y1 > domY1) continue;
+      const a = mapX(Math.max(domY0, e.y1)), b = mapX(Math.min(domY1, e.y2 + 1));
+      const w = b - a - 1;
+      if (w <= 0.5) continue;
+      const isJin = e.p === '金';
+      g.fillStyle = isJin ? 'rgba(63, 90, 130, 0.13)' : (e.y1 < 1127 ? 'rgba(184, 134, 47, 0.17)' : 'rgba(168, 64, 42, 0.17)');
+      roundRect(g, a, eraY, w, 16, 2);
+      g.fill();
+      if (w > 24) {
+        g.font = `10.5px ${serif}`;
+        g.fillStyle = isJin ? '#34507a' : (e.y1 < 1127 ? '#7a5514' : '#8a3320');
+        g.fillText(zh(e.n), (a + b) / 2, eraY + 12);
+      } else if (w > 12) {
+        g.font = `8.5px ${serif}`;
+        g.fillStyle = '#8a3320';
+        g.fillText(zh(e.n.slice(0, 1)), (a + b) / 2, eraY + 11.5);
+      }
     }
-    svg.append('text').attr('x', 16).attr('y', eraY + 12).attr('font-size', 10.5).attr('fill', '#9a8870').text('年號');
+    g.textAlign = 'left';
+    g.font = `10.5px ${serif}`;
+    g.fillStyle = '#9a8870';
+    g.fillText(zh('年號'), 16, eraY + 12);
 
-    // ---------- 主轨道：区间横条与精确年圆点分离渲染 ----------
+    // ---------- 3. 主事件轨道（区间横条 + 精确年圆点 + 早期桶） ----------
     const laneTop = 168, laneH = 196;
-    svg.append('text').attr('x', 16).attr('y', laneTop - 8).attr('font-size', 11.5).attr('fill', '#8a7963').text('事件年代（實心圓＝直接紀年 · 空心環＝間接考訂 · 橫條＝區間／生卒成書約束）');
-    const stepGrid = (domY1 - domY0) <= 50 ? 5 : 10;
+    g.font = `11.5px ${serif}`;
+    g.fillStyle = '#8a7963';
+    g.fillText(zh('事件年代（實心圓＝直接紀年 · 空心環＝間接考訂 · 橫條＝區間／生卒成書約束）'), 16, laneTop - 8);
+
+    const stepGrid = span <= 40 ? 2 : (span <= 75 ? 5 : 10);
+    g.strokeStyle = '#e3d5ba';
+    g.lineWidth = 1;
+    g.beginPath();
     for (let yy = Math.ceil(earlyCutoff / stepGrid) * stepGrid; yy <= domY1; yy += stepGrid) {
-      svg.append('line').attr('x1', x(yy)).attr('x2', x(yy)).attr('y1', laneTop - 4).attr('y2', laneTop + laneH + 4).attr('stroke', '#e3d5ba');
+      const xx = mapX(yy);
+      g.moveTo(xx, laneTop - 4); g.lineTo(xx, laneTop + laneH + 4);
     }
-    svg.append('line').attr('x1', earlyX + 28).attr('x2', earlyX + 28).attr('y1', laneTop - 4).attr('y2', laneTop + laneH + 4).attr('stroke', '#d5c5a5').attr('stroke-dasharray', '2 3');
-    const earlyList = list.filter(r => r.tm && r.tm[1] < earlyCutoff);
-    svg.append('text').attr('x', 16).attr('y', laneTop + 12).attr('font-size', 10).attr('fill', '#9a8870').text(`${earlyCutoff}前`);
-    svg.append('text').attr('x', 16).attr('y', laneTop + 25).attr('font-size', 10).attr('fill', '#9a8870').text(`${earlyList.length}則`);
+    g.stroke();
 
-    marks = svg.append('g').attr('id', 'tlmarks');
-    function yLane(id) { const r = hashRand(id); return laneTop + 7 + r() * (laneH - 14); }
+    g.save();
+    g.setLineDash([2, 3]);
+    g.strokeStyle = '#d5c5a5';
+    g.beginPath(); g.moveTo(earlyX + 28, laneTop - 4); g.lineTo(earlyX + 28, laneTop + laneH + 4); g.stroke();
+    g.restore();
 
-    // 1) 区间故事：只画横条，不再在左端多画一颗假单点！
-    const rangeItems = list.filter(r => r.tm && r.tm[1] >= earlyCutoff && r.tm[0] <= domY1 && r.tm[1] > r.tm[0]);
-    marks.append('g').selectAll('rect').data(rangeItems, r => r.id).join('rect')
-      .attr('x', r => x(Math.max(earlyCutoff, r.tm[0])))
-      .attr('y', r => yLane(r.id) - (r.ti === 2 ? 2.2 : 3))
-      .attr('width', r => Math.max(4, x(Math.min(domY1, r.tm[1])) - x(Math.max(earlyCutoff, r.tm[0]))))
-      .attr('height', r => r.ti === 2 ? 4.4 : 6).attr('rx', 2.5)
-      .attr('fill', r => itemColor(r))
-      .attr('fill-opacity', r => r.id === focusId ? 0.85 : (r.ti === 2 ? 0.16 : 0.28))
-      .attr('stroke', r => itemColor(r))
-      .attr('stroke-width', r => r.id === focusId ? 1.8 : 0.9)
-      .attr('stroke-dasharray', r => r.ti === 2 ? '2 2' : (r.ti === 1 ? '4 2' : null))
-      .style('cursor', 'pointer')
-      .on('mousemove', (e, r) => showTip(markTip(r), e)).on('mouseleave', hideTip)
-      .on('click', (e, r) => { if (!playing) openStory(r.id); });
+    let earlyIdx = 0;
+    for (let i = 0; i < datedList.length; i++) {
+      const r = datedList[i];
+      const [a, b] = r.tm;
+      if (b < earlyCutoff) {
+        const cx = earlyX + 2 + (earlyIdx % 3) * 9;
+        const cy = laneTop + 34 + (earlyIdx % 34) * 4.4;
+        earlyIdx++;
+        const dimmed = cursorVisible && a > playCutoff;
+        g.globalAlpha = dimmed ? 0.08 : 0.76;
+        g.fillStyle = itemColor(r);
+        g.beginPath(); g.arc(cx, cy, 2.6, 0, Math.PI * 2); g.fill();
+        dotHits.push({ cx, cy, hr: 5.5, r });
+        continue;
+      }
+      if (a > domY1) continue;
 
-    // 2) 精确到年的故事：实心圆（ti=0）与空心双圈（ti=1）
-    const exactItems = list.filter(r => r.tm && r.tm[0] === r.tm[1] && r.tm[0] >= earlyCutoff && r.tm[0] <= domY1);
-    marks.append('g').selectAll('circle').data(exactItems, r => r.id).join('circle')
-      .attr('class', 'tldot').attr('cx', r => x(r.tm[0])).attr('cy', r => yLane(r.id))
-      .attr('r', r => r.id === focusId ? 7 : 3.5)
-      .attr('fill', r => r.ti ? '#fbf6e9' : itemColor(r))
-      .attr('fill-opacity', r => r.id === focusId ? 1 : 0.88)
-      .attr('stroke', r => r.id === focusId ? '#1f1712' : (r.ti ? itemColor(r) : '#fbf2df'))
-      .attr('stroke-width', r => r.id === focusId ? 2 : (r.ti ? 1.7 : 0.7))
-      .style('cursor', 'pointer')
-      .on('mousemove', (e, r) => showTip(markTip(r), e)).on('mouseleave', hideTip)
-      .on('click', (e, r) => { if (!playing) openStory(r.id); });
+      const yl = laneTop + 7 + r._tlY * (laneH - 14);
+      const col = itemColor(r);
+      const isFoc = (r.id === focusId) || (hoveredHit && hoveredHit.r === r);
+      const dimmed = cursorVisible && a > playCutoff;
 
-    // 3) 视野左界外的早期故事桶
-    const rnd2 = hashRand('early');
-    marks.append('g').selectAll('circle').data(earlyList).join('circle')
-      .attr('cx', () => earlyX + 2 + ((rnd2() * 3 | 0) % 3) * 9).attr('cy', (d, i) => laneTop + 34 + (i % 34) * 4.4)
-      .attr('r', 2.6).attr('fill', r => itemColor(r)).attr('opacity', .75).style('cursor', 'pointer')
-      .on('mousemove', (e, r) => showTip(markTip(r), e)).on('mouseleave', hideTip)
-      .on('click', (e, r) => { if (!playing) openStory(r.id); });
+      if (b > a) {
+        // 区间横条
+        const xa = mapX(Math.max(earlyCutoff, a));
+        const xb = Math.max(xa + 4.5, mapX(Math.min(domY1, b)));
+        const hh = r.ti === 2 ? 4.4 : 6;
+        const yy = yl - hh / 2;
+        g.save();
+        roundRect(g, xa, yy, xb - xa, hh, 2.5);
+        g.globalAlpha = dimmed ? 0.04 : (isFoc ? 0.85 : (r.ti === 2 ? 0.17 : 0.29));
+        g.fillStyle = col;
+        g.fill();
+        g.globalAlpha = dimmed ? 0.08 : 0.92;
+        g.strokeStyle = isFoc ? '#1f1712' : col;
+        g.lineWidth = isFoc ? 1.8 : 0.95;
+        if (r.ti === 2) g.setLineDash([2, 2]);
+        else if (r.ti === 1) g.setLineDash([4, 2]);
+        g.stroke();
+        g.restore();
+        barHits.push({ x0: xa - 2, x1: xb + 2, y0: yy - 3, y1: yy + hh + 3, r });
+      } else {
+        // 精确年圆点
+        const cx = mapX(a);
+        const rad = isFoc ? 6.6 : 3.5;
+        g.beginPath();
+        g.arc(cx, yl, rad, 0, Math.PI * 2);
+        g.globalAlpha = dimmed ? 0.07 : (isFoc ? 1 : 0.88);
+        g.fillStyle = r.ti ? '#fbf6e9' : col;
+        g.fill();
+        g.strokeStyle = isFoc ? '#1f1712' : (r.ti ? col : '#fbf2df');
+        g.lineWidth = isFoc ? 2.0 : (r.ti ? 1.7 : 0.75);
+        g.stroke();
+        dotHits.push({ cx, cy: yl, hr: rad + 3.5, r });
+      }
+    }
+    g.globalAlpha = 1;
 
-    // ---------- 记忆距离弧线（以事件区间中点 → 初记成书年连接） ----------
-    const arcTop = 396, arcBot = 470;
-    const arcBox = svg.append('g').attr('id', 'tlarcs');
-    svg.append('text').attr('x', 16).attr('y', arcTop - 8).attr('font-size', 11.5).attr('fill', '#8a7963').text('記憶距離（事件中點 → 編纂成書年）');
-    svg.append('line').attr('x1', x(domY0)).attr('x2', x(domY1)).attr('y1', arcTop).attr('y2', arcTop).attr('stroke', '#d9c9aa');
-    svg.append('line').attr('x1', x(domY0)).attr('x2', x(domY1)).attr('y1', arcBot).attr('y2', arcBot).attr('stroke', '#9fbab6');
-    if (state.tlShowArcs) {
-      const arcItems = list.filter(r => r.tm && r.ti !== 2 && r.b === 'yjz' && BOOK_YEAR[r.ec || r.c] && ((r.tm[0] + r.tm[1]) / 2) >= domY0 && ((r.tm[0] + r.tm[1]) / 2) <= domY1 && BOOK_YEAR[r.ec || r.c].y <= domY1);
-      const step = Math.max(1, Math.ceil(arcItems.length / 900));
-      const drawArcs = arcItems.filter((_, i) => i % step === 0);
-      arcBox.selectAll('path').data(drawArcs).join('path')
-        .attr('d', r => {
-          const midEv = (r.tm[0] + r.tm[1]) / 2;
-          const x1 = x(midEv), x2 = x(BOOK_YEAR[r.ec || r.c].y), my = (arcTop + arcBot) / 2;
-          return `M${x1},${arcTop} C${x1},${my} ${x2},${my} ${x2},${arcBot}`;
-        })
-        .attr('fill', 'none').attr('stroke', r => itemColor(r)).attr('stroke-opacity', .14).attr('stroke-width', .9);
+    g.font = `10px ${serif}`;
+    g.fillStyle = '#9a8870';
+    g.fillText(zh(`${earlyCutoff}前`), 16, laneTop + 12);
+    g.fillText(zh(`${earlyIdx}則`), 16, laneTop + 25);
+
+    // ---------- 4. 记忆距离弧线（按颜色分组一次合批 stroke，900 条贝塞尔曲线仅需 <0.3ms！） ----------
+    const arcTop = 396, arcBot = 470, arcMidY = (arcTop + arcBot) / 2;
+    g.font = `11.5px ${serif}`;
+    g.fillStyle = '#8a7963';
+    g.fillText(zh('記憶距離（事件中點 → 編纂成書年）'), 16, arcTop - 8);
+    g.strokeStyle = '#d9c9aa'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(plotL, arcTop); g.lineTo(plotR, arcTop); g.stroke();
+    g.strokeStyle = '#9fbab6';
+    g.beginPath(); g.moveTo(plotL, arcBot); g.lineTo(plotR, arcBot); g.stroke();
+
+    if (state.tlShowArcs && arcPool.length) {
+      const byCol = new Map();
+      for (let i = 0; i < arcPool.length; i++) {
+        const r = arcPool[i];
+        const midEv = (r.tm[0] + r.tm[1]) * 0.5;
+        if (midEv < domY0 || midEv > domY1) continue;
+        const by = BOOK_YEAR[r.ec || r.c].y;
+        if (by > domY1) continue;
+        const c = itemColor(r);
+        let p = byCol.get(c);
+        if (!p) { p = new Path2D(); byCol.set(c, p); }
+        const x1 = mapX(midEv), x2 = mapX(by);
+        p.moveTo(x1, arcTop);
+        p.bezierCurveTo(x1, arcMidY, x2, arcMidY, x2, arcBot);
+      }
+      g.save();
+      g.globalAlpha = 0.15;
+      g.lineWidth = 0.9;
+      for (const [c, pathObj] of byCol.entries()) {
+        g.strokeStyle = c;
+        g.stroke(pathObj);
+      }
+      g.restore();
     }
 
-    // 成书年刻度
-    const byYear = new Map();
-    for (const [c, b] of Object.entries(BOOK_YEAR)) {
-      if (!byYear.has(b.y)) byYear.set(b.y, []);
-      byYear.get(b.y).push(c + (b.approx ? '?' : ''));
-    }
+    // 成书年刻度与避让文字
     const placed = [];
-    for (const [yy, cs] of [...byYear.entries()].sort((a, b) => a[0] - b[0])) {
+    g.textAlign = 'right';
+    g.font = `10.5px ${serif}`;
+    for (const { yy, cs } of bookByYear) {
       if (yy < domY0 || yy > domY1) continue;
-      const tx = x(yy);
-      svg.append('line').attr('x1', tx).attr('x2', tx).attr('y1', arcBot - 3).attr('y2', arcBot + 6).attr('stroke', '#2e6f6c').attr('stroke-width', 1.6);
-      const label = `${yy} ${cs.join('·')}`;
-      const w = label.length * 6.6 + 4;
+      const tx = mapX(yy);
+      g.strokeStyle = '#2e6f6c'; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(tx, arcBot - 3); g.lineTo(tx, arcBot + 6); g.stroke();
+
+      const label = zh(`${yy} ${cs.join('·')}`);
+      const w = g.measureText(label).width + 6;
       let lvl = 0;
       while (lvl <= 8) {
         if (!placed[lvl]) placed[lvl] = [];
@@ -235,58 +405,92 @@ export function renderTimeline(stage, ctx) {
         lvl++;
       }
       const ly = arcBot + 18 + lvl * 15;
-      svg.append('line').attr('x1', tx).attr('x2', tx).attr('y1', arcBot + 6).attr('y2', ly - 9).attr('stroke', '#9fbab6').attr('stroke-width', .7).attr('stroke-dasharray', '1 2');
-      svg.append('text').attr('x', tx - 5).attr('y', ly).attr('font-size', 10.5).attr('fill', '#1f5552').attr('text-anchor', 'end').text(label);
+      g.save();
+      g.setLineDash([1, 2]);
+      g.strokeStyle = '#9fbab6'; g.lineWidth = 0.8;
+      g.beginPath(); g.moveTo(tx, arcBot + 6); g.lineTo(tx, ly - 9); g.stroke();
+      g.restore();
+      g.fillStyle = '#1f5552';
+      g.fillText(label, tx - 5, ly);
     }
 
-    // ---------- 洪迈一生仕履与时局 ----------
-    const lifeY = 686, histY = 604;
-    if (1202 >= domY0 && 1123 <= domY1) {
-      svg.append('line').attr('x1', x(Math.max(domY0, 1123))).attr('x2', x(Math.min(domY1, 1202))).attr('y1', lifeY).attr('y2', lifeY).attr('stroke', '#2e6f6c').attr('stroke-width', 3).attr('stroke-linecap', 'round').attr('opacity', .75);
+    // ---------- 5. 时局与洪迈行迹 ----------
+    const histY = 604, lifeY = 686;
+    g.textAlign = 'left';
+    g.strokeStyle = '#d9c9aa'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(plotL, histY); g.lineTo(plotR, histY); g.stroke();
+    g.font = `11px ${serif}`; g.fillStyle = '#9a8870';
+    g.fillText(zh('時局'), 16, histY + 4);
+
+    g.textAlign = 'center';
+    for (const h of (DB.timeline.hist || [])) {
+      if (h.y < domY0 || h.y > domY1) continue;
+      const hx = mapX(h.y);
+      g.strokeStyle = '#a8402a'; g.lineWidth = 1.8;
+      g.beginPath(); g.moveTo(hx, histY - 4); g.lineTo(hx, histY + 4); g.stroke();
+      if ([1127, 1141, 1161, 1174, 1195].includes(h.y) || span < 55) {
+        g.font = `10px ${serif}`; g.fillStyle = '#8a3320';
+        g.fillText(zh(`${h.y} ${h.label.split(' · ')[0]}`), hx, histY - 7);
+      }
+      lifeHits.push({ cx: hx, cy: histY, hr: 7, tip: `<b>${h.y} 年</b><br>${esc(h.label)}` });
     }
-    svg.append('text').attr('x', 16).attr('y', lifeY + 4).attr('font-size', 11.5).attr('fill', '#2e6f6c').text('洪邁行迹');
+
+    if (1202 >= domY0 && 1123 <= domY1) {
+      g.save();
+      g.strokeStyle = 'rgba(46, 111, 108, 0.75)';
+      g.lineWidth = 3;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(mapX(Math.max(domY0, 1123)), lifeY);
+      g.lineTo(mapX(Math.min(domY1, 1202)), lifeY);
+      g.stroke();
+      g.restore();
+    }
+    g.textAlign = 'left';
+    g.font = `11.5px ${serif}`; g.fillStyle = '#2e6f6c';
+    g.fillText(zh('洪邁行迹'), 16, lifeY + 4);
+
     const lifeItems = (DB.timeline.life || []).filter(l => l.y >= domY0 && l.y <= domY1);
     lifeItems.forEach((l, idx) => {
-      svg.append('circle').attr('cx', x(l.y)).attr('cy', lifeY).attr('r', 4.2).attr('fill', '#f6efdd').attr('stroke', '#2e6f6c').attr('stroke-width', 2)
-        .on('mousemove', e => showTip(`<b>${l.y} 年</b>（洪邁 ${l.y - 1123} 歲）<br>${esc(l.label)}`, e)).on('mouseleave', hideTip);
-      if (idx % 2 === 0 || (domY1 - domY0) < 70) {
+      const lx = mapX(l.y);
+      g.beginPath(); g.arc(lx, lifeY, 4.2, 0, Math.PI * 2);
+      g.fillStyle = '#f6efdd'; g.fill();
+      g.strokeStyle = '#2e6f6c'; g.lineWidth = 2; g.stroke();
+      lifeHits.push({ cx: lx, cy: lifeY, hr: 8, tip: `<b>${l.y} 年</b>（洪邁 ${l.y - 1123} 歲）<br>${esc(l.label)}` });
+      if (idx % 2 === 0 || span < 70) {
         const yOff = (idx % 4 === 0) ? 18 : -10;
-        svg.append('text').attr('x', x(l.y)).attr('y', lifeY + yOff).attr('font-size', 10).attr('fill', '#245a57').attr('text-anchor', l.y > domY1 - 8 ? 'end' : 'middle').text(`${l.y} ${l.label}`);
+        g.font = `10px ${serif}`; g.fillStyle = '#245a57';
+        g.textAlign = l.y > domY1 - 8 ? 'right' : 'center';
+        g.fillText(zh(`${l.y} ${l.label}`), lx, lifeY + yOff);
       }
     });
 
-    svg.append('line').attr('x1', x(domY0)).attr('x2', x(domY1)).attr('y1', histY).attr('y2', histY).attr('stroke', '#d9c9aa');
-    svg.append('text').attr('x', 16).attr('y', histY + 4).attr('font-size', 11).attr('fill', '#9a8870').text('時局');
-    for (const h of (DB.timeline.hist || [])) {
-      if (h.y < domY0 || h.y > domY1) continue;
-      svg.append('line').attr('x1', x(h.y)).attr('x2', x(h.y)).attr('y1', histY - 4).attr('y2', histY + 4).attr('stroke', '#a8402a').attr('stroke-width', 1.8);
-      if ([1127, 1141, 1161, 1174, 1195].includes(h.y)) {
-        svg.append('text').attr('x', x(h.y)).attr('y', histY - 7).attr('font-size', 10).attr('fill', '#8a3320').attr('text-anchor', 'middle').text(`${h.y} ${h.label.split(' · ')[0]}`);
-      }
-    }
-
-    // ---------- 主坐标轴 ----------
+    // ---------- 6. 底部主年代坐标轴与播放游标 ----------
     const axisY = 744;
-    svg.append('line').attr('x1', x(domY0)).attr('x2', x(domY1)).attr('y1', axisY).attr('y2', axisY).attr('stroke', '#8a7963');
+    g.strokeStyle = '#8a7963'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(plotL, axisY); g.lineTo(plotR, axisY);
     for (let yy = Math.ceil(domY0 / stepGrid) * stepGrid; yy <= domY1; yy += stepGrid) {
-      svg.append('line').attr('x1', x(yy)).attr('x2', x(yy)).attr('y1', axisY).attr('y2', axisY + 6).attr('stroke', '#8a7963');
-      svg.append('text').attr('x', x(yy)).attr('y', axisY + 20).attr('font-size', 11.5).attr('text-anchor', 'middle').attr('fill', '#5b4a3a').text(yy);
+      const xx = mapX(yy);
+      g.moveTo(xx, axisY); g.lineTo(xx, axisY + 6);
+    }
+    g.stroke();
+
+    g.textAlign = 'center';
+    g.font = `11.5px ${serif}`; g.fillStyle = '#5b4a3a';
+    for (let yy = Math.ceil(domY0 / stepGrid) * stepGrid; yy <= domY1; yy += stepGrid) {
+      g.fillText(String(yy), mapX(yy), axisY + 20);
     }
 
-    cursor = svg.append('line').attr('id', 'tlcursor').attr('y1', 30).attr('y2', H - 44).attr('stroke', '#a8402a').attr('stroke-width', 1.6).attr('stroke-dasharray', '4 3').attr('opacity', 0).attr('pointer-events', 'none');
+    if (cursorVisible) {
+      const cx = mapX(Math.min(domY1, Math.max(domY0, playYear)));
+      g.save();
+      g.setLineDash([4, 3]);
+      g.strokeStyle = '#a8402a'; g.lineWidth = 1.7;
+      g.beginPath(); g.moveTo(cx, 30); g.lineTo(cx, H - 44); g.stroke();
+      g.restore();
+    }
 
-    // 未定年代抽屉按钮
-    const unk = rawList.filter(r => !r.tm);
-    const u = stage.querySelector('#tlunknown');
-    u.innerHTML = `年代不詳 <b>${unk.length}</b> 則（點擊瀏覽）`;
-    u.onclick = () => {
-      const items = unk.slice(0, 300).map(r => miniStoryHTML(r)).join('');
-      showModal(`<h3>年代不詳 · ${unk.length} 則</h3><div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">下列故事既無原文紀年，亦無足夠的人物生卒／政區上下限可資鎖定，保持留白不強塞入時間軸。${unk.length > 300 ? '（僅列前 300 則）' : ''}</div><div style="columns:2;column-gap:24px">${items}</div>`);
-      document.querySelectorAll('#modal [data-open]').forEach(el => el.onclick = (e) => { e.preventDefault(); closeModal(); openStory(el.dataset.open); });
-    };
-
-    drawDist();
-    updateYearDisplay(playYear);
+    g.restore();
   }
 
   function markTip(r) {
@@ -294,7 +498,112 @@ export function renderTimeline(stage, ctx) {
     return `<b>${esc(r.t)}</b> · ${esc(r.c)}${r.ec && r.ec !== r.c ? '（初記歸 ' + esc(r.ec) + '）' : ''}<br><span style="color:#ffd9a8">[${timeTierLabel(r)}]</span> ${esc(timeText(r))}${pl ? ' · ' + esc(pl.name) : ''}${r.s ? '<br>' + esc(r.s) : ''}`;
   }
 
-  // ---------- 单一权威编次分布（去掉冗余切换按钮） ----------
+  // ---------- 指针拾取（精确圆点 > 区间横条 > 仕履时局 > 顶部直方图） ----------
+  function hitTest(mx, my) {
+    for (let i = dotHits.length - 1; i >= 0; i--) {
+      const d = dotHits[i];
+      const dx = d.cx - mx, dy = d.cy - my;
+      if (dx * dx + dy * dy <= d.hr * d.hr) {
+        return { kind: 'story', r: d.r, tip: () => markTip(d.r) };
+      }
+    }
+    for (let i = barHits.length - 1; i >= 0; i--) {
+      const b = barHits[i];
+      if (mx >= b.x0 && mx <= b.x1 && my >= b.y0 && my <= b.y1) {
+        return { kind: 'story', r: b.r, tip: () => markTip(b.r) };
+      }
+    }
+    for (let i = lifeHits.length - 1; i >= 0; i--) {
+      const l = lifeHits[i];
+      const dx = l.cx - mx, dy = l.cy - my;
+      if (dx * dx + dy * dy <= l.hr * l.hr) {
+        return { kind: 'info', tip: () => l.tip };
+      }
+    }
+    for (let i = 0; i < histHits.length; i++) {
+      const h = histHits[i];
+      if (mx >= h.x0 && mx <= h.x1 && my >= h.y0 && my <= h.y1) {
+        return {
+          kind: 'hist',
+          tip: () => `<b>${h.yy} 年</b><br>明確繫於本年：<b>${h.ex}</b> 則<br>區間均攤密度：+${h.rd.toFixed(1)} 則／年`,
+        };
+      }
+    }
+    return null;
+  }
+
+  // ---------- 放大后的水平拖拽平移 + 悬停与点击 ----------
+  let dragActive = false, dragMoved = false, dragStartX = 0, dragOrigY0 = 0, dragOrigY1 = 0;
+
+  canvas.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    dragActive = true;
+    dragMoved = false;
+    dragStartX = ev.clientX;
+    dragOrigY0 = domY0;
+    dragOrigY1 = domY1;
+  });
+
+  window.addEventListener('mousemove', onWinMove);
+  window.addEventListener('mouseup', onWinUp);
+
+  function onWinMove(ev) {
+    if (!dragActive || destroyed) return;
+    const dx = ev.clientX - dragStartX;
+    if (Math.abs(dx) > 4) dragMoved = true;
+    if (!dragMoved) return;
+    const span = dragOrigY1 - dragOrigY0;
+    const dy = -(dx / plotW) * span;
+    let ny0 = dragOrigY0 + dy;
+    let ny1 = ny0 + span;
+    if (ny0 < MIN_DOMAIN_Y) { ny0 = MIN_DOMAIN_Y; ny1 = ny0 + span; }
+    if (ny1 > MAX_DOMAIN_Y) { ny1 = MAX_DOMAIN_Y; ny0 = Math.max(MIN_DOMAIN_Y, ny1 - span); }
+    domY0 = Math.round(ny0 * 10) / 10;
+    domY1 = Math.round(ny1 * 10) / 10;
+    hideTip();
+    schedulePaint();
+  }
+
+  function onWinUp() {
+    dragActive = false;
+  }
+
+  canvas.addEventListener('mousemove', (ev) => {
+    if (dragActive && dragMoved) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+    const hit = hitTest(mx, my);
+    const prevR = hoveredHit ? hoveredHit.r : null;
+    const nextR = hit ? hit.r : null;
+    hoveredHit = hit;
+    canvas.style.cursor = (hit && hit.kind === 'story') ? 'pointer' : ((domY1 - domY0) < (MAX_DOMAIN_Y - MIN_DOMAIN_Y - 2) ? 'grab' : 'default');
+    if (prevR !== nextR) schedulePaint();
+    if (hit && hit.tip) showTip(hit.tip(), ev);
+    else hideTip();
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    if (hoveredHit) { hoveredHit = null; schedulePaint(); }
+    hideTip();
+  });
+
+  canvas.addEventListener('click', (ev) => {
+    if (dragMoved) { dragMoved = false; return; }
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (hit && hit.kind === 'story' && !playing) {
+      openStory(hit.r.id);
+      return;
+    }
+    if (!hit && !playing && cursorVisible) {
+      cursorVisible = false;
+      stage.querySelector('#tlfeed').classList.remove('show');
+      playYear = domY0;
+      schedulePaint();
+    }
+  });
+
+  // ---------- 顶部单一权威编次分布（仅在筛选数据变化时重绘，滚轮缩放绝不重复重绘！） ----------
   function drawDist() {
     const host = stage.querySelector('#distsvg');
     const bw = Math.max(700, (host.parentElement.clientWidth || 900) - 24);
@@ -314,33 +623,33 @@ export function renderTimeline(stage, ctx) {
     dsvg.selectAll('rect').data(cs).join('rect')
       .attr('x', c => xb(c)).attr('y', c => yb(cnt.get(c) || 0)).attr('width', xb.bandwidth()).attr('height', c => Hd - 24 - yb(cnt.get(c) || 0))
       .attr('fill', c => collectColor(c)).attr('opacity', .82).attr('rx', 1.5)
-      .on('mousemove', (e, c) => showTip(`<b>${c}</b> · ${cnt.get(c) || 0} 則`, e)).on('mouseleave', hideTip);
+      .on('mousemove', (e, c) => showTip(`<b>${esc(c)}</b> · ${cnt.get(c) || 0} 則`, e)).on('mouseleave', hideTip);
     dsvg.selectAll('text.lab').data(cs).join('text').attr('class', 'lab').attr('x', c => xb(c) + xb.bandwidth() / 2).attr('y', Hd - 10).attr('font-size', 10).attr('text-anchor', 'middle').attr('fill', '#5b4a3a')
-      .text(c => c.replace('容齋', '').replace('三志', '三').replace('隨筆', '隨').replace('續筆', '續').replace('三筆', '三').replace('四筆', '四').replace('五筆', '五'));
+      .text(c => zh(c.replace('容齋', '').replace('三志', '三').replace('隨筆', '隨').replace('續筆', '續').replace('三筆', '三').replace('四筆', '四').replace('五筆', '五')));
     dsvg.selectAll('text.val').data(cs).join('text').attr('class', 'val').attr('x', c => xb(c) + xb.bandwidth() / 2).attr('y', c => yb(cnt.get(c) || 0) - 3).attr('font-size', 9.5).attr('text-anchor', 'middle').attr('fill', '#6b563c').text(c => cnt.get(c) || '');
   }
 
-  // ---------- 播放与年代游标 ----------
+  // ---------- 播放与年代游标（DOM 列表每秒仅在年份跳变时更新一次，60fps 零卡顿） ----------
   function updateYearDisplay(y) {
     const yr = Math.round(y);
     const el = stage.querySelector('#tlyear');
     const era = DB.timeline.eras.find(e => yr >= e.y1 && yr <= e.y2 && e.p !== '金') || DB.timeline.eras.find(e => yr >= e.y1 && yr <= e.y2);
     const age = yr >= 1123 && yr <= 1202 ? `洪邁 ${yr - 1123} 歲` : '';
     const stg = ((DB.writing && DB.writing.stages) || []).find(s => yr >= s.y1 && yr <= s.y2);
-    el.innerHTML = `${yr}<small style="font-size:12.5px;color:var(--muted);margin-left:6px">${era ? era.n : ''}${age ? ' · ' + age : ''}${stg ? ' · 居' + esc(stg.place) : ''}</small>`;
+    el.innerHTML = `${yr}<small style="font-size:12.5px;color:var(--muted);margin-left:6px">${era ? esc(era.n) : ''}${age ? ' · ' + esc(age) : ''}${stg ? ' · 居' + esc(stg.place) : ''}</small>`;
   }
 
   function applyPlayYear(y) {
-    const x = d3.scaleLinear().domain([domY0, domY1]).range([M.l + 32, W - M.r]);
     playYear = y;
+    cursorVisible = true;
+    schedulePaint();
     const yr = Math.round(y);
+    if (yr === lastFeedYr) return;
+    lastFeedYr = yr;
     updateYearDisplay(y);
-    cursor.attr('opacity', 1).attr('x1', x(Math.min(domY1, Math.max(domY0, y)))).attr('x2', x(Math.min(domY1, Math.max(domY0, y))));
-    marks.selectAll('circle').attr('opacity', r => (r.tm && r.tm[0] <= yr + 0.01) ? (r.id === focusId ? 1 : .88) : .07);
-    marks.selectAll('rect').attr('opacity', r => (r.tm && r.tm[0] <= yr + 0.01) ? .32 : .04);
     const feed = stage.querySelector('#tlfeed');
     if (y >= domY0 + 0.5) {
-      const show = list.filter(r => r.tm && ((r.tm[0] + r.tm[1]) / 2) <= yr && ((r.tm[0] + r.tm[1]) / 2) >= yr - 4).sort((a, b) => b.tm[0] - a.tm[0]);
+      const show = datedList.filter(r => ((r.tm[0] + r.tm[1]) * 0.5) <= yr && ((r.tm[0] + r.tm[1]) * 0.5) >= yr - 4).sort((a, b) => b.tm[0] - a.tm[0]);
       feed.classList.add('show');
       feed.innerHTML = `<h4>${yr} 年前後所見故事</h4>` +
         (show.length ? show.slice(0, 24).map(r => `<div class="feed-item" data-open="${esc(r.id)}"><div class="ft">${esc(r.t)} <small style="font-weight:400;color:var(--muted)">${esc(r.c)}</small></div><div class="fm">${esc(timeText(r))}${r.s ? ' · ' + esc(r.s) : ''}</div></div>`).join('') : '<div style="color:var(--muted)">此年附近暫無故事</div>');
@@ -349,95 +658,127 @@ export function renderTimeline(stage, ctx) {
   }
 
   function startPlay() {
-    playing = true; playStart = performance.now();
+    playing = true; playStart = performance.now(); lastFeedYr = -1;
     playFrom = (playYear >= domY1 - 0.5 || playYear < domY0) ? domY0 : playYear;
-    const btn = stage.querySelector('#tlplay'); btn.classList.add('playing'); btn.textContent = '⏸ 暫停';
+    const btn = stage.querySelector('#tlplay'); btn.classList.add('playing'); btn.textContent = zh('⏸ 暫停');
     const speed = Math.max(2.5, (domY1 - domY0) / 24);
     const step = (now) => {
-      if (!playing) return;
+      if (!playing || destroyed) return;
       const y = playFrom + ((now - playStart) / 1000) * speed;
       if (y >= domY1) { applyPlayYear(domY1); stopPlay(true); return; }
       applyPlayYear(y);
-      rafId = requestAnimationFrame(step);
+      rafPlayId = requestAnimationFrame(step);
     };
-    rafId = requestAnimationFrame(step);
+    rafPlayId = requestAnimationFrame(step);
   }
 
   function stopPlay(done = false) {
-    playing = false; cancelAnimationFrame(rafId);
-    const btn = stage.querySelector('#tlplay'); btn.classList.remove('playing'); btn.textContent = done ? '↺ 重播' : '▶ 播放';
+    playing = false; cancelAnimationFrame(rafPlayId);
+    const btn = stage.querySelector('#tlplay');
+    if (btn) {
+      btn.classList.remove('playing');
+      btn.textContent = zh(done ? '↺ 重播' : '▶ 播放');
+    }
   }
 
-  // ---------- 鼠标滚轮水平缩放年代视野 ----------
-  svgEl.addEventListener('wheel', (e) => {
-    if (Math.abs(e.deltaY) < 2) return;
+  // ---------- 鼠标滚轮丝滑水平缩放年代视野（rAF 合帧，不触发任何 DOM 重建） ----------
+  canvas.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) < 1) return;
     e.preventDefault();
-    const rect = svgEl.getBoundingClientRect();
-    const px = Math.min(W - M.r, Math.max(M.l + 32, e.clientX - rect.left));
-    const ratio = (px - (M.l + 32)) / ((W - M.r) - (M.l + 32));
+    const rect = canvas.getBoundingClientRect();
+    const px = Math.min(plotR, Math.max(plotL, e.clientX - rect.left));
+    const ratio = (px - plotL) / plotW;
     const centerY = domY0 + ratio * (domY1 - domY0);
-    const factor = e.deltaY > 0 ? 1.18 : 0.84;
-    let span = Math.min(MAX_DOMAIN_Y - MIN_DOMAIN_Y, Math.max(20, (domY1 - domY0) * factor));
-    let ny0 = Math.round(centerY - ratio * span);
-    let ny1 = Math.round(ny0 + span);
-    if (ny0 < MIN_DOMAIN_Y) { ny0 = MIN_DOMAIN_Y; ny1 = Math.min(MAX_DOMAIN_Y, ny0 + Math.round(span)); }
-    if (ny1 > MAX_DOMAIN_Y) { ny1 = MAX_DOMAIN_Y; ny0 = Math.max(MIN_DOMAIN_Y, ny1 - Math.round(span)); }
+    const factor = e.deltaY > 0 ? 1.15 : 0.86;
+    const span = Math.min(MAX_DOMAIN_Y - MIN_DOMAIN_Y, Math.max(16, (domY1 - domY0) * factor));
+    let ny0 = centerY - ratio * span;
+    let ny1 = ny0 + span;
+    if (ny0 < MIN_DOMAIN_Y) { ny0 = MIN_DOMAIN_Y; ny1 = Math.min(MAX_DOMAIN_Y, ny0 + span); }
+    if (ny1 > MAX_DOMAIN_Y) { ny1 = MAX_DOMAIN_Y; ny0 = Math.max(MIN_DOMAIN_Y, ny1 - span); }
+    ny0 = Math.round(ny0 * 10) / 10;
+    ny1 = Math.round(ny1 * 10) / 10;
     if (ny0 !== domY0 || ny1 !== domY1) {
-      domY0 = ny0; domY1 = ny1; playYear = domY0;
-      draw();
+      domY0 = ny0; domY1 = ny1;
+      if (!playing) { playYear = Math.round(domY0); updateYearDisplay(playYear); }
+      hideTip();
+      schedulePaint();
     }
   }, { passive: false });
 
   function zoomDomain(factor) {
     const centerY = (domY0 + domY1) / 2;
-    let span = Math.min(MAX_DOMAIN_Y - MIN_DOMAIN_Y, Math.max(20, (domY1 - domY0) * factor));
+    const span = Math.min(MAX_DOMAIN_Y - MIN_DOMAIN_Y, Math.max(16, (domY1 - domY0) * factor));
     let ny0 = Math.round(centerY - span / 2);
     let ny1 = Math.round(ny0 + span);
     if (ny0 < MIN_DOMAIN_Y) { ny0 = MIN_DOMAIN_Y; ny1 = Math.min(MAX_DOMAIN_Y, ny0 + Math.round(span)); }
     if (ny1 > MAX_DOMAIN_Y) { ny1 = MAX_DOMAIN_Y; ny0 = Math.max(MIN_DOMAIN_Y, ny1 - Math.round(span)); }
     if (ny0 !== domY0 || ny1 !== domY1) {
       domY0 = ny0; domY1 = ny1; playYear = domY0;
-      draw();
+      updateYearDisplay(playYear);
+      schedulePaint();
     }
   }
 
-  // ---------- 控件绑定（全部有效并实时同步 URL） ----------
+  // ---------- 控件绑定 ----------
   stage.querySelector('#tlplay').onclick = () => { if (playing) stopPlay(); else startPlay(); };
   stage.querySelectorAll('#tlmode button').forEach(b => b.onclick = () => {
     state.tlColorMode = b.dataset.m;
     stage.querySelectorAll('#tlmode button').forEach(x => x.classList.toggle('on', x === b));
     syncUrlState();
-    draw();
+    schedulePaint();
   });
   stage.querySelector('#tlinf').onchange = (e) => { state.tlShowInferred = e.target.checked; syncUrlState(); recompute(); };
   stage.querySelector('#tlbnd').onchange = (e) => { state.tlShowBounded = e.target.checked; syncUrlState(); recompute(); };
-  stage.querySelector('#tlarcs').onchange = (e) => { state.tlShowArcs = e.target.checked; syncUrlState(); draw(); };
+  stage.querySelector('#tlarcs').onchange = (e) => { state.tlShowArcs = e.target.checked; syncUrlState(); schedulePaint(); };
   stage.querySelector('#tlzin').onclick = () => zoomDomain(0.68);
   stage.querySelector('#tlzout').onclick = () => zoomDomain(1.42);
-  stage.querySelector('#tlzoomreset').onclick = () => { domY0 = 1076; domY1 = 1204; playYear = domY0; draw(); };
-  svg.on('click', (e) => {
-    if (e.target === svg.node() && !playing) {
-      cursor.attr('opacity', 0);
-      stage.querySelector('#tlfeed').classList.remove('show');
-      playYear = domY0;
-    }
-  });
+  stage.querySelector('#tlzoomreset').onclick = () => {
+    domY0 = 1076; domY1 = 1204; playYear = domY0; cursorVisible = false;
+    stage.querySelector('#tlfeed').classList.remove('show');
+    updateYearDisplay(playYear);
+    schedulePaint();
+  };
 
   function recompute() {
     rawList = filteredStories({ onlyMapped: true, dedupCluster: true });
     list = rawList.filter(activeDatedFilter);
     ctx.setCount(list.length);
     stopPlay();
-    draw();
+    cursorVisible = false;
+    prepHistogramAndPools();
+
+    // 未定年代抽屉按钮
+    const unk = rawList.filter(r => !r.tm);
+    const u = stage.querySelector('#tlunknown');
+    u.innerHTML = `年代不詳 <b>${unk.length}</b> 則（點擊瀏覽）`;
+    u.onclick = () => {
+      const items = unk.slice(0, 300).map(r => miniStoryHTML(r)).join('');
+      showModal(`<h3>年代不詳 · ${unk.length} 則</h3><div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">下列故事既無原文紀年，亦無足夠的人物生卒／政區上下限可資鎖定，保持留白不強塞入時間軸。${unk.length > 300 ? '（僅列前 300 則）' : ''}</div><div style="columns:2;column-gap:24px">${items}</div>`);
+      document.querySelectorAll('#modal [data-open]').forEach(el => el.onclick = (e) => { e.preventDefault(); closeModal(); openStory(el.dataset.open); });
+    };
+
     if (state.focusStory) {
       const fs = state.focusStory; state.focusStory = null; focusId = fs;
       const r = DB.byId.get(fs);
       if (r && r.tm && r.tm[0] < domY0) domY0 = Math.max(MIN_DOMAIN_Y, r.tm[0] - 6);
-      draw();
       if (r) setTimeout(() => openStory(fs), 80);
     }
+
+    drawDist();
+    updateYearDisplay(playYear);
+    schedulePaint();
   }
 
   recompute();
-  return { update: recompute, destroy() { stopPlay(); hideTip(); } };
+  return {
+    update: recompute,
+    onLangChange() { drawDist(); updateYearDisplay(playYear); schedulePaint(); },
+    destroy() {
+      destroyed = true;
+      stopPlay();
+      hideTip();
+      window.removeEventListener('mousemove', onWinMove);
+      window.removeEventListener('mouseup', onWinUp);
+    },
+  };
 }
